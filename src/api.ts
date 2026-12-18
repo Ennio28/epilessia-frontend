@@ -1,0 +1,143 @@
+export type Network = "multilayer" | "delays" | "cnn" | "lstm" | "autoencoder";
+export type Specification = "prediction" | "detection" | "none";
+export type Classification = "point" | "group";
+
+export interface DatasetInfo {
+  id: string;
+  name: string;
+  source: "synthetic" | "file";
+  samples?: number;
+  seizures?: number;
+  hours?: number;
+  class_counts?: Record<ClassName, number>;
+  error?: string;
+}
+
+export type ClassName = "interictal" | "preictal" | "ictal";
+
+export interface ClassMetrics {
+  tp: number;
+  tn: number;
+  fp: number;
+  fn: number;
+  sensitivity: number | null;
+  specificity: number | null;
+  auc?: number | null;
+}
+
+export interface Timeline {
+  bins: number;
+  points_per_bin: number;
+  unit: "second" | "window";
+  true: number[];
+  pred: number[];
+}
+
+export interface EvalResult {
+  preictal: ClassMetrics;
+  ictal: ClassMetrics;
+  interictal: ClassMetrics;
+  n_test: number;
+  support: Record<string, number>;
+  group: boolean;
+  alarms?: { preictal: number; ictal: number };
+  timeline: Timeline;
+  run_id: number | null;
+  meta: { trained_at: string; epochs: number; balance: boolean; specification: string; context?: unknown[]; calibrated?: boolean };
+}
+
+export type LossPoint = { stage: string; epoch: number; train_loss: number; val_loss: number | null };
+
+/** Riga dell'elenco storico (senza i JSON pesanti). */
+export interface RunSummary {
+  id: number;
+  created_at: string;
+  action: "train" | "test";
+  dataset: string;
+  network: Network;
+  balance: boolean;
+  specification: Specification;
+  classification: Classification;
+  epochs: number | null;
+  duration_s: number | null;
+  pre_sensitivity: number | null;
+  pre_specificity: number | null;
+  ict_sensitivity: number | null;
+  ict_specificity: number | null;
+  pre_auc: number | null;
+  ict_auc: number | null;
+}
+
+export interface RunDetail extends RunSummary {
+  result: EvalResult;
+  history: LossPoint[] | null;
+}
+
+export interface Job {
+  id: string;
+  label: string;
+  state: "queued" | "running" | "done" | "error" | "cancelled";
+  progress: number;
+  stage: string;
+  history: LossPoint[];
+  result: EvalResult | null;
+  error: string | null;
+}
+
+export interface TrainParams {
+  dataset: string;
+  network: Network;
+  balance: boolean;
+  specification: Specification;
+  classification: Classification;
+  epochs: number;
+  enc1: number;
+  enc2: number;
+  context: boolean;
+  calibrate: boolean;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, init);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    } catch {
+      /* risposta non JSON */
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+const post = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  datasets: () => request<DatasetInfo[]>("/datasets"),
+  upload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<DatasetInfo>("/datasets", { method: "POST", body: form });
+  },
+  models: (dataset: string) =>
+    request<Record<Network, EvalResult["meta"] | null>>(`/models?dataset=${encodeURIComponent(dataset)}`),
+  train: (p: TrainParams) => request<Job>("/train", post(p)),
+  test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification }) =>
+    request<EvalResult>("/test", post(p)),
+  job: (id: string) => request<Job>(`/jobs/${id}`),
+  cancel: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: "POST" }),
+  runs: (dataset?: string) =>
+    request<RunSummary[]>(`/runs?limit=100${dataset ? `&dataset=${encodeURIComponent(dataset)}` : ""}`),
+  run: (id: number) => request<RunDetail>(`/runs/${id}`),
+  deleteRun: (id: number) => request<{ deleted: number }>(`/runs/${id}`, { method: "DELETE" }),
+  clearRuns: (dataset?: string) =>
+    request<{ deleted: number }>(`/runs${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ""}`, {
+      method: "DELETE",
+    }),
+};
