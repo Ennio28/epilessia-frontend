@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-
 export type Page = "overview" | "data" | "train" | "test" | "results" | "history";
 
 export interface Route {
@@ -39,16 +37,6 @@ export function legacyRunHash(search: string, hash: string): string | null {
   if (hash && hash !== "#") return null;
   const id = Number(new URLSearchParams(search).get("run"));
   return Number.isInteger(id) && id > 0 ? routeHref("results", id) : null;
-}
-
-export function useRoute(): Route {
-  const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash));
-  useEffect(() => {
-    const onChange = () => setRoute(parseRoute(window.location.hash));
-    window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
-  }, []);
-  return route;
 }
 
 export function navigate(href: string) {

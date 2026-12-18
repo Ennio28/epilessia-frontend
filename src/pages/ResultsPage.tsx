@@ -1,59 +1,78 @@
-import { useEffect, useState } from "react";
 import { ResultView } from "../components/ResultView";
 import { Card, EmptyState, LinkButton, PageHead } from "../components/ui";
-import { useApp } from "../state";
+import { AppComponent } from "../state";
 import type { Route } from "../router";
 
-export default function ResultsPage({ route }: { route: Route }) {
-  const { shown, loadRun } = useApp();
-  const [copied, setCopied] = useState(false);
-  const [failed, setFailed] = useState<number | null>(null);
-  const wanted = route.runId;
+interface ResultsState { copied: boolean; failed: number | null }
 
-  useEffect(() => {
-    setFailed(null);
-    if (wanted && shown?.runId !== wanted) loadRun(wanted).then((ok) => { if (!ok) setFailed(wanted); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted]);
+export default class ResultsPage extends AppComponent<{ route: Route }, ResultsState> {
+  state: ResultsState = { copied: false, failed: null };
+  private copyTimer: number | undefined;
 
-  const loading = wanted !== null && shown?.runId !== wanted && failed !== wanted;
-  const runId = shown?.runId ?? null;
+  componentDidMount() {
+    this.load();
+  }
 
-  const copy = async () => {
-    const url = `${window.location.origin}${window.location.pathname}#/results/${runId}`;
+  componentDidUpdate(prev: { route: Route }) {
+    if (prev.route.runId !== this.props.route.runId) this.load();
+  }
+
+  componentWillUnmount() {
+    window.clearTimeout(this.copyTimer);
+  }
+
+  /** Apre l'esecuzione richiesta dall'URL, se non e' gia' quella mostrata. */
+  private load() {
+    const wanted = this.props.route.runId;
+    this.setState({ failed: null });
+    if (wanted && this.app.shown?.runId !== wanted) {
+      this.app.loadRun(wanted).then((ok) => { if (!ok) this.setState({ failed: wanted }); });
+    }
+  }
+
+  private copy = async () => {
+    const url = `${window.location.origin}${window.location.pathname}#/results/${this.app.shown?.runId ?? null}`;
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      this.setState({ copied: true });
+      this.copyTimer = window.setTimeout(() => this.setState({ copied: false }), 1500);
     } catch { /* clipboard non disponibile */ }
   };
 
-  return (
-    <>
-      <PageHead title="Results" lead="Sensitivity, specificity and the confusion matrix of a training or test run."
-        actions={runId ? <button className="secondary" onClick={copy}>{copied ? "Link copied" : "Copy link"}</button> : undefined} />
+  render() {
+    const { shown } = this.app;
+    const { copied, failed } = this.state;
+    const wanted = this.props.route.runId;
+    const loading = wanted !== null && shown?.runId !== wanted && failed !== wanted;
+    const runId = shown?.runId ?? null;
 
-      {loading ? (
-        <Card title="Loading run…"><p className="subtle">Fetching run #{wanted}.</p></Card>
-      ) : failed !== null && failed === wanted ? (
-        <Card title={`Run #${wanted} not found`}>
-          <EmptyState title="It may have been deleted from the history.">
-            <LinkButton page="history">Open history</LinkButton>
-          </EmptyState>
-        </Card>
-      ) : shown ? (
-        <Card title={shown.title} className="results">
-          <ResultView result={shown.result} history={shown.history} />
-        </Card>
-      ) : (
-        <Card title="Nothing to show yet">
-          <EmptyState title="Train or test a network to see its results here, or reopen an earlier run.">
-            <LinkButton page="train">Train</LinkButton>
-            <LinkButton page="test" secondary>Test</LinkButton>
-            <LinkButton page="history" secondary>Open history</LinkButton>
-          </EmptyState>
-        </Card>
-      )}
-    </>
-  );
+    return (
+      <>
+        <PageHead title="Results" lead="Sensitivity, specificity and the confusion matrix of a training or test run."
+          actions={runId ? <button className="secondary" onClick={this.copy}>{copied ? "Link copied" : "Copy link"}</button> : undefined} />
+
+        {loading ? (
+          <Card title="Loading run…"><p className="subtle">Fetching run #{wanted}.</p></Card>
+        ) : failed !== null && failed === wanted ? (
+          <Card title={`Run #${wanted} not found`}>
+            <EmptyState title="It may have been deleted from the history.">
+              <LinkButton page="history">Open history</LinkButton>
+            </EmptyState>
+          </Card>
+        ) : shown ? (
+          <Card title={shown.title} className="results">
+            <ResultView result={shown.result} history={shown.history} />
+          </Card>
+        ) : (
+          <Card title="Nothing to show yet">
+            <EmptyState title="Train or test a network to see its results here, or reopen an earlier run.">
+              <LinkButton page="train">Train</LinkButton>
+              <LinkButton page="test" secondary>Test</LinkButton>
+              <LinkButton page="history" secondary>Open history</LinkButton>
+            </EmptyState>
+          </Card>
+        )}
+      </>
+    );
+  }
 }

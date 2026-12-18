@@ -35,6 +35,14 @@ export interface Timeline {
   pred: number[];
 }
 
+export interface EventMetrics {
+  interictal_hours: number;
+  preictal: { seizures: number; predicted: number; sensitivity: number | null; false_alarms: number;
+    fa_per_hour: number | null; mean_anticipation_s: number | null };
+  ictal: { seizures: number; detected: number; sensitivity: number | null; false_alarms: number;
+    fa_per_hour: number | null; mean_latency_s: number | null };
+}
+
 export interface EvalResult {
   preictal: ClassMetrics;
   ictal: ClassMetrics;
@@ -43,6 +51,8 @@ export interface EvalResult {
   support: Record<string, number>;
   group: boolean;
   alarms?: { preictal: number; ictal: number };
+  /** Metriche per crisi (assenti nei risultati salvati prima di questa versione). */
+  events?: EventMetrics;
   timeline: Timeline;
   run_id: number | null;
   meta: { trained_at: string; epochs: number; balance: boolean; specification: string; context?: unknown[]; calibrated?: boolean };

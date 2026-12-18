@@ -1,6 +1,4 @@
-import {
-  createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode,
-} from "react";
+import { Component, createContext, type ReactNode } from "react";
 import {
   api,
   type Classification,
@@ -37,29 +35,59 @@ export type BatchItem = {
   error: string | null;
 };
 
-/** Stato persistito in localStorage (stesse chiavi della versione a pagina singola). */
-function useStored<T>(key: string, initial: T) {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const raw = localStorage.getItem(`epilessia.${key}`);
-      return raw === null ? initial : (JSON.parse(raw) as T);
-    } catch {
-      return initial;
-    }
-  });
-  useEffect(() => {
-    try { localStorage.setItem(`epilessia.${key}`, JSON.stringify(value)); } catch { /* storage non disponibile */ }
-  }, [key, value]);
-  return [value, setValue] as const;
+/** Impostazioni persistite in localStorage (`epilessia.<chiave>`: stesse chiavi della versione a pagina singola). */
+interface Persisted {
+  dataset: string;
+  balance: boolean;
+  classification: Classification;
+  specification: Specification;
+  epochs: number;
+  enc1: number;
+  enc2: number;
+  context: boolean;
+  calibrate: boolean;
+  theme: Theme;
 }
 
-interface AppState {
+const STORED_DEFAULTS: Persisted = {
+  dataset: "synthetic", balance: false, classification: "point", specification: "prediction",
+  epochs: 50, enc1: 25, enc2: 25, context: true, calibrate: true, theme: "auto",
+};
+const STORED_KEYS = Object.keys(STORED_DEFAULTS) as (keyof Persisted)[];
+
+function readStored(): Persisted {
+  const out: Record<string, unknown> = { ...STORED_DEFAULTS };
+  for (const key of STORED_KEYS) {
+    try {
+      const raw = localStorage.getItem(`epilessia.${key}`);
+      if (raw !== null) out[key] = JSON.parse(raw);
+    } catch { /* valore illeggibile: resta il default */ }
+  }
+  return out as unknown as Persisted;
+}
+
+interface ProviderState extends Persisted {
+  datasets: DatasetInfo[];
+  saved: SavedModels;
+  // l'elenco non si svuota al cambio dataset: si aggiorna solo con una risposta valida
+  networks: Network[]; // reti note al backend (chiavi di /api/models), nell'ordine del backend
+  history: RunSummary[]; // esecuzioni del dataset corrente, piu' recenti per prime
+  shown: Shown | null;
+  job: Job | null;
+  error: string | null;
+  busy: string | null;
+  batch: BatchItem[] | null;
+  batchActive: boolean;
+}
+
+/** Quello che i componenti leggono dal context. */
+export interface AppState {
   // dati
   datasets: DatasetInfo[];
   currentDataset: DatasetInfo | undefined;
-  networks: Network[]; // reti note al backend (chiavi di /api/models), nell'ordine del backend
+  networks: Network[];
   saved: SavedModels;
-  history: RunSummary[]; // esecuzioni del dataset corrente, piu' recenti per prime
+  history: RunSummary[];
   // impostazioni
   dataset: string;
   selectDataset: (id: string) => void;
@@ -95,262 +123,322 @@ interface AppState {
 
 const Ctx = createContext<AppState | null>(null);
 
-export function useApp(): AppState {
-  const v = useContext(Ctx);
-  if (!v) throw new Error("useApp fuori da <AppProvider>");
-  return v;
+/**
+ * Base dei componenti che leggono lo stato condiviso: `this.app` e' il valore di `AppProvider`.
+ * (Le classi non possono usare hook: il context arriva tramite `static contextType`.)
+ */
+export abstract class AppComponent<P = object, S = object> extends Component<P, S> {
+  static contextType = Ctx;
+  declare context: AppState | null;
+
+  protected get app(): AppState {
+    if (!this.context) throw new Error("Componente fuori da <AppProvider>");
+    return this.context;
+  }
 }
 
-export function AppProvider({ children }: { children: ReactNode }) {
-  const [datasets, setDatasets] = useState<DatasetInfo[]>([]);
-  const [dataset, setDataset] = useStored("dataset", "synthetic");
-  const [balance, setBalance] = useStored("balance", false);
-  const [classification, setClassification] = useStored<Classification>("classification", "point");
-  const [specification, setSpecification] = useStored<Specification>("specification", "prediction");
-  const [epochs, setEpochs] = useStored("epochs", 50);
-  const [enc1, setEnc1] = useStored("enc1", 25);
-  const [enc2, setEnc2] = useStored("enc2", 25);
-  const [context, setContext] = useStored("context", true);
-  const [calibrate, setCalibrate] = useStored("calibrate", true);
-  const [theme, setTheme] = useStored<Theme>("theme", "auto");
-
-  const [saved, setSaved] = useState<SavedModels>({});
-  // l'elenco non si svuota al cambio dataset: si aggiorna solo con una risposta valida
-  const [networks, setNetworks] = useState<Network[]>([]);
-  const [history, setHistory] = useState<RunSummary[]>([]);
-  const [shown, setShown] = useState<Shown | null>(null);
-  const [job, setJob] = useState<Job | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [batch, setBatch] = useState<BatchItem[] | null>(null);
-  const [batchActive, setBatchActive] = useState(false);
-  const stopBatch = useRef(false);
-  const timer = useRef<number>();
-  const datasetRef = useRef(dataset);
-  datasetRef.current = dataset;
-  const savedRef = useRef(saved);
-  savedRef.current = saved;
-  const networksRef = useRef(networks);
-  networksRef.current = networks;
-
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === "auto") root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", theme);
-  }, [theme]);
-
-  const refreshDatasets = useCallback(
-    () => api.datasets().then(setDatasets).catch((e: Error) => setError(e.message)), []);
-
-  // le risposte arrivate dopo un cambio di dataset vengono scartate
-  const refreshSaved = useCallback((ds: string = datasetRef.current) =>
-    api.models(ds)
-      .then((m) => {
-        if (datasetRef.current !== ds) return;
-        setSaved(m);
-        setNetworks(Object.keys(m) as Network[]);
-      })
-      .catch(() => { if (datasetRef.current === ds) setSaved({}); }), []);
-  const refreshHistoryFor = useCallback((ds: string = datasetRef.current) =>
-    api.runs(ds)
-      .then((r) => { if (datasetRef.current === ds) setHistory(r); })
-      .catch(() => { if (datasetRef.current === ds) setHistory([]); }), []);
-  const refreshHistory = useCallback(() => refreshHistoryFor(), [refreshHistoryFor]);
-
-  useEffect(() => { refreshDatasets(); }, [refreshDatasets]);
-  useEffect(() => { setSaved({}); refreshSaved(dataset); }, [dataset, refreshSaved]);
-  useEffect(() => { setHistory([]); refreshHistoryFor(dataset); }, [dataset, refreshHistoryFor]);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  // se il dataset salvato non esiste piu' si torna al sintetico
-  useEffect(() => {
-    if (datasets.length && !datasets.some((d) => d.id === dataset)) setDataset("synthetic");
-  }, [datasets, dataset, setDataset]);
-
-  const selectDataset = useCallback((id: string) => {
-    setDataset(id);
-    setShown(null);
-  }, [setDataset]);
-
-  const jobActive = job?.state === "queued" || job?.state === "running";
-  // durante "Train all" resta true anche tra una rete e la successiva
-  const running = jobActive || batchActive;
-
-  const poll = (id: string, network: Network, ds: string) => {
-    api.job(id).then((j) => {
-      setJob(j);
-      if (j.state === "queued" || j.state === "running") {
-        timer.current = window.setTimeout(() => poll(id, network, ds), 700);
-      } else if (j.state === "done" && j.result) {
-        setShown({
-          title: `${NETWORK_LABEL[network]} · trained on ${ds}`,
-          result: j.result, history: j.history, runId: j.result.run_id,
-        });
-        refreshSaved(ds);
-        refreshHistoryFor(ds);
-      } else if (j.state === "error") {
-        setError(j.error);
-      }
-    }).catch((e: Error) => setError(e.message));
+export class AppProvider extends Component<{ children: ReactNode }, ProviderState> {
+  state: ProviderState = {
+    ...readStored(),
+    datasets: [], saved: {}, networks: [], history: [],
+    shown: null, job: null, error: null, busy: null, batch: null, batchActive: false,
   };
 
-  const train = async (network: Network) => {
-    setError(null);
+  // non e' stato di rendering: serve solo ai cicli asincroni
+  private stopBatch = false;
+  private timer: number | undefined;
+
+  componentDidMount() {
+    this.applyTheme();
+    this.persist();
+    this.refreshDatasets();
+    this.loadDataset(this.state.dataset);
+  }
+
+  componentDidUpdate(_props: unknown, prev: ProviderState) {
+    const s = this.state;
+    if (s.theme !== prev.theme) this.applyTheme();
+    this.persist(prev);
+    if (s.dataset !== prev.dataset) this.loadDataset(s.dataset);
+    // se il dataset salvato non esiste piu' si torna al sintetico
+    if ((s.datasets !== prev.datasets || s.dataset !== prev.dataset)
+      && s.datasets.length && !s.datasets.some((d) => d.id === s.dataset)) {
+      this.setState({ dataset: "synthetic" });
+    }
+  }
+
+  componentWillUnmount() {
+    window.clearTimeout(this.timer);
+  }
+
+  // ------------------------------------------------------------ effetti collaterali
+  private applyTheme() {
+    const root = document.documentElement;
+    if (this.state.theme === "auto") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", this.state.theme);
+  }
+
+  private persist(prev?: ProviderState) {
+    for (const key of STORED_KEYS) {
+      if (prev && prev[key] === this.state[key]) continue;
+      try { localStorage.setItem(`epilessia.${key}`, JSON.stringify(this.state[key])); } catch { /* storage non disponibile */ }
+    }
+  }
+
+  private loadDataset(ds: string) {
+    this.setState({ saved: {}, history: [] });
+    this.refreshSaved(ds);
+    this.refreshHistoryFor(ds);
+  }
+
+  // ------------------------------------------------------------ caricamento dati
+  // le risposte arrivate dopo un cambio di dataset vengono scartate
+  private refreshDatasets = () =>
+    api.datasets().then((datasets) => this.setState({ datasets })).catch((e: Error) => this.setState({ error: e.message }));
+
+  private refreshSaved = (ds: string = this.state.dataset) =>
+    api.models(ds)
+      .then((m) => {
+        if (this.state.dataset !== ds) return;
+        this.setState({ saved: m, networks: Object.keys(m) as Network[] });
+      })
+      .catch(() => { if (this.state.dataset === ds) this.setState({ saved: {} }); });
+
+  private refreshHistoryFor = (ds: string = this.state.dataset) =>
+    api.runs(ds)
+      .then((history) => { if (this.state.dataset === ds) this.setState({ history }); })
+      .catch(() => { if (this.state.dataset === ds) this.setState({ history: [] }); });
+
+  private refreshHistory = () => this.refreshHistoryFor();
+
+  // ------------------------------------------------------------ impostazioni
+  private setter<K extends keyof Persisted>(key: K) {
+    return (value: Persisted[K]) => this.setState({ [key]: value } as unknown as Pick<ProviderState, K>);
+  }
+  private setBalance = this.setter("balance");
+  private setClassification = this.setter("classification");
+  private setSpecification = this.setter("specification");
+  private setEpochs = this.setter("epochs");
+  private setEnc1 = this.setter("enc1");
+  private setEnc2 = this.setter("enc2");
+  private setContext = this.setter("context");
+  private setCalibrate = this.setter("calibrate");
+  private setTheme = this.setter("theme");
+
+  private selectDataset = (id: string) => this.setState({ dataset: id, shown: null });
+  private setError = (error: string | null) => this.setState({ error });
+
+  // ------------------------------------------------------------ job
+  private get jobActive() {
+    const { job } = this.state;
+    return job?.state === "queued" || job?.state === "running";
+  }
+
+  // durante "Train all" resta true anche tra una rete e la successiva
+  private get running() {
+    return this.jobActive || this.state.batchActive;
+  }
+
+  private poll = (id: string, network: Network, ds: string) => {
+    api.job(id).then((j) => {
+      this.setState({ job: j });
+      if (j.state === "queued" || j.state === "running") {
+        this.timer = window.setTimeout(() => this.poll(id, network, ds), 700);
+      } else if (j.state === "done" && j.result) {
+        this.setState({
+          shown: {
+            title: `${NETWORK_LABEL[network]} · trained on ${ds}`,
+            result: j.result, history: j.history, runId: j.result.run_id,
+          },
+        });
+        this.refreshSaved(ds);
+        this.refreshHistoryFor(ds);
+      } else if (j.state === "error") {
+        this.setState({ error: j.error });
+      }
+    }).catch((e: Error) => this.setState({ error: e.message }));
+  };
+
+  private train = async (network: Network) => {
+    const { dataset, balance, specification, classification, epochs, enc1, enc2, context, calibrate } = this.state;
+    this.setState({ error: null });
     if (network === "autoencoder" && enc2 > enc1) {
-      setError("Number of features in the first encoder cannot be lower than in the second encoder");
+      this.setState({ error: "Number of features in the first encoder cannot be lower than in the second encoder" });
       return;
     }
     try {
-      const ds = dataset;
-      const j = await api.train({ dataset: ds, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate });
-      setJob(j);
-      poll(j.id, network, ds);
+      const j = await api.train({ dataset, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate });
+      this.setState({ job: j });
+      this.poll(j.id, network, dataset);
     } catch (e) {
-      setError((e as Error).message);
+      this.setState({ error: (e as Error).message });
     }
   };
 
   /** Interroga il job finche' non e' terminato; `onUpdate` riceve ogni aggiornamento. */
-  const waitJob = (id: string, onUpdate: (j: Job) => void) =>
+  private waitJob = (id: string, onUpdate: (j: Job) => void) =>
     new Promise<Job>((resolve, reject) => {
       const tick = () => api.job(id).then((j) => {
         onUpdate(j);
-        if (j.state === "queued" || j.state === "running") timer.current = window.setTimeout(tick, 700);
+        if (j.state === "queued" || j.state === "running") this.timer = window.setTimeout(tick, 700);
         else resolve(j);
       }).catch(reject);
       tick();
     });
 
-  const trainAll = async () => {
-    setError(null);
+  private patchBatch(network: Network, p: Partial<BatchItem>) {
+    this.setState((s) => ({ batch: s.batch && s.batch.map((i) => (i.network === network ? { ...i, ...p } : i)) }));
+  }
+
+  private trainAll = async () => {
+    const { dataset: ds, balance, specification, classification, epochs, enc1, enc2, context, calibrate } = this.state;
+    this.setState({ error: null });
     if (enc2 > enc1) {
-      setError("Number of features in the first encoder cannot be lower than in the second encoder");
+      this.setState({ error: "Number of features in the first encoder cannot be lower than in the second encoder" });
       return;
     }
-    const ds = dataset;
     const params = { dataset: ds, balance, specification, classification, epochs, enc1, enc2, context, calibrate };
-    const patch = (network: Network, p: Partial<BatchItem>) =>
-      setBatch((b) => b && b.map((i) => (i.network === network ? { ...i, ...p } : i)));
-    stopBatch.current = false;
-    const nets = networks;
-    setBatch(nets.map((network) => ({ network, status: "pending", job: null, error: null })));
-    setBatchActive(true);
+    this.stopBatch = false;
+    const nets = this.state.networks;
+    this.setState({
+      batch: nets.map((network) => ({ network, status: "pending" as const, job: null, error: null })),
+      batchActive: true,
+    });
     try {
       // una alla volta: il backend addestra un solo modello per volta
       for (const network of nets) {
-        if (stopBatch.current) { patch(network, { status: "cancelled" }); continue; }
-        patch(network, { status: "running" });
+        if (this.stopBatch) { this.patchBatch(network, { status: "cancelled" }); continue; }
+        this.patchBatch(network, { status: "running" });
         try {
           const first = await api.train({ ...params, network });
-          setJob(first);
-          patch(network, { job: first });
-          const j = await waitJob(first.id, (u) => { setJob(u); patch(network, { job: u }); });
+          this.setState({ job: first });
+          this.patchBatch(network, { job: first });
+          const j = await this.waitJob(first.id, (u) => { this.setState({ job: u }); this.patchBatch(network, { job: u }); });
           if (j.state === "done" && j.result) {
-            setShown({
-              title: `${NETWORK_LABEL[network]} · trained on ${ds}`,
-              result: j.result, history: j.history, runId: j.result.run_id,
+            this.setState({
+              shown: {
+                title: `${NETWORK_LABEL[network]} · trained on ${ds}`,
+                result: j.result, history: j.history, runId: j.result.run_id,
+              },
             });
-            patch(network, { status: "done" });
-            refreshSaved(ds);
-            refreshHistoryFor(ds);
+            this.patchBatch(network, { status: "done" });
+            this.refreshSaved(ds);
+            this.refreshHistoryFor(ds);
           } else if (j.state === "error") {
-            patch(network, { status: "error", error: j.error });
+            this.patchBatch(network, { status: "error", error: j.error });
           } else {
-            patch(network, { status: "cancelled" });
+            this.patchBatch(network, { status: "cancelled" });
           }
         } catch (e) {
-          patch(network, { status: "error", error: (e as Error).message });
+          this.patchBatch(network, { status: "error", error: (e as Error).message });
         }
       }
     } finally {
-      setBatchActive(false);
+      this.setState({ batchActive: false });
     }
   };
 
-  const dismissBatch = () => { if (!batchActive) setBatch(null); };
+  private dismissBatch = () => { if (!this.state.batchActive) this.setState({ batch: null }); };
 
-  const runTest = async (network: Network) => {
-    const ds = dataset;
+  // in "Train all" annulla la rete in corso e salta quelle ancora in coda
+  private cancelJob = () => {
+    const { job, batchActive } = this.state;
+    if (batchActive) this.stopBatch = true;
+    if (job && this.jobActive) api.cancel(job.id).catch((e: Error) => this.setState({ error: e.message }));
+  };
+
+  private dismissJob = () => { if (!this.running) this.setState({ job: null }); };
+
+  // ------------------------------------------------------------ test, upload, storico
+  private runTest = async (network: Network) => {
+    const { dataset: ds, balance, classification } = this.state;
     const result = await api.test({ dataset: ds, network, balance, classification });
-    setShown({ title: `${NETWORK_LABEL[network]} · tested on ${ds}`, result, history: null, runId: result.run_id });
+    this.setState({
+      shown: { title: `${NETWORK_LABEL[network]} · tested on ${ds}`, result, history: null, runId: result.run_id },
+    });
   };
 
-  const test = async (network: Network) => {
-    setError(null);
-    setBusy(network);
+  private test = async (network: Network) => {
+    this.setState({ error: null, busy: network });
     try {
-      await runTest(network);
+      await this.runTest(network);
     } catch (e) {
-      setError((e as Error).message);
+      this.setState({ error: (e as Error).message });
     } finally {
-      setBusy(null);
-      refreshHistoryFor();
+      this.setState({ busy: null });
+      this.refreshHistoryFor();
     }
   };
 
-  const testAll = async () => {
-    setError(null);
-    setBusy("all");
+  private testAll = async () => {
+    this.setState({ error: null, busy: "all" });
     try {
-      for (const n of networksRef.current) {
-        if (!savedRef.current[n]) continue;
-        setBusy(`all:${n}`);
-        await runTest(n);
+      for (const n of this.state.networks) {
+        if (!this.state.saved[n]) continue;
+        this.setState({ busy: `all:${n}` });
+        await this.runTest(n);
       }
     } catch (e) {
-      setError((e as Error).message);
+      this.setState({ error: (e as Error).message });
     } finally {
-      setBusy(null);
-      refreshHistoryFor();
+      this.setState({ busy: null });
+      this.refreshHistoryFor();
     }
   };
 
-  const upload = async (file: File | undefined) => {
+  private upload = async (file: File | undefined) => {
     if (!file) return;
-    setError(null);
-    setBusy("upload");
+    this.setState({ error: null, busy: "upload" });
     try {
       const d = await api.upload(file);
-      await refreshDatasets();
-      selectDataset(d.id);
+      await this.refreshDatasets();
+      this.selectDataset(d.id);
     } catch (e) {
-      setError((e as Error).message);
+      this.setState({ error: (e as Error).message });
     } finally {
-      setBusy(null);
+      this.setState({ busy: null });
     }
   };
 
-  const loadRun = async (id: number) => {
-    setError(null);
+  private loadRun = async (id: number) => {
+    this.setState({ error: null });
     try {
       const d = await api.run(id);
-      if (d.dataset !== datasetRef.current) setDataset(d.dataset);
-      setShown({
-        title: `${NETWORK_LABEL[d.network]} · ${d.action === "train" ? "trained" : "tested"} on ${d.dataset} · ${when(d.created_at)}`,
-        result: d.result, history: d.history, runId: d.id,
-      });
+      this.setState((s) => ({
+        dataset: d.dataset !== s.dataset ? d.dataset : s.dataset,
+        shown: {
+          title: `${NETWORK_LABEL[d.network]} · ${d.action === "train" ? "trained" : "tested"} on ${d.dataset} · ${when(d.created_at)}`,
+          result: d.result, history: d.history, runId: d.id,
+        },
+      }));
       return true;
     } catch (e) {
-      setError((e as Error).message);
+      this.setState({ error: (e as Error).message });
       return false;
     }
   };
 
-  // in "Train all" annulla la rete in corso e salta quelle ancora in coda
-  const cancelJob = () => {
-    if (batchActive) stopBatch.current = true;
-    if (job && jobActive) api.cancel(job.id).catch((e: Error) => setError(e.message));
-  };
-  const dismissJob = () => { if (!running) setJob(null); };
-
-  const value: AppState = {
-    datasets, currentDataset: datasets.find((d) => d.id === dataset), networks, saved, history,
-    dataset, selectDataset,
-    balance, setBalance, classification, setClassification, specification, setSpecification,
-    epochs, setEpochs, enc1, setEnc1, enc2, setEnc2, context, setContext, calibrate, setCalibrate,
-    theme, setTheme,
-    job, running, busy, error, setError, shown, batch,
-    train, trainAll, dismissBatch, test, testAll, upload, loadRun, cancelJob, dismissJob, refreshHistory,
-  };
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  render() {
+    const s = this.state;
+    const value: AppState = {
+      datasets: s.datasets, currentDataset: s.datasets.find((d) => d.id === s.dataset),
+      networks: s.networks, saved: s.saved, history: s.history,
+      dataset: s.dataset, selectDataset: this.selectDataset,
+      balance: s.balance, setBalance: this.setBalance,
+      classification: s.classification, setClassification: this.setClassification,
+      specification: s.specification, setSpecification: this.setSpecification,
+      epochs: s.epochs, setEpochs: this.setEpochs,
+      enc1: s.enc1, setEnc1: this.setEnc1,
+      enc2: s.enc2, setEnc2: this.setEnc2,
+      context: s.context, setContext: this.setContext,
+      calibrate: s.calibrate, setCalibrate: this.setCalibrate,
+      theme: s.theme, setTheme: this.setTheme,
+      job: s.job, running: this.running, busy: s.busy, error: s.error, setError: this.setError,
+      shown: s.shown, batch: s.batch,
+      train: this.train, trainAll: this.trainAll, dismissBatch: this.dismissBatch,
+      test: this.test, testAll: this.testAll, upload: this.upload, loadRun: this.loadRun,
+      cancelJob: this.cancelJob, dismissJob: this.dismissJob, refreshHistory: this.refreshHistory,
+    };
+    return <Ctx.Provider value={value}>{this.props.children}</Ctx.Provider>;
+  }
 }
