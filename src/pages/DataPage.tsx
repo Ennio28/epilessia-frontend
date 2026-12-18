@@ -47,6 +47,12 @@ export default function DataPage() {
                 <Stat label="hours recorded" value={current.hours ?? "–"} />
                 <Stat label="feature vectors" value={current.samples?.toLocaleString() ?? "–"} />
               </div>
+              {current.source === "combined" && (
+                <p className="subtle">
+                  Combines patients {current.patients?.join(", ")}. Each patient is split in time on its own and
+                  normalised on its own training data; the test set holds the last part of every patient.
+                </p>
+              )}
               {current.class_counts && (
                 <>
                   <h3>Class distribution</h3>

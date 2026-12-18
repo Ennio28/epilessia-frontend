@@ -1,30 +1,95 @@
+import type { Network } from "../api";
 import { LossChart } from "../components/Charts";
 import { Card, LinkButton, PageHead, Toggle } from "../components/ui";
 import { NETWORK_LABEL, duration, estimateSeconds } from "../format";
 import { routeHref } from "../router";
-import { NETWORKS, useApp, when } from "../state";
+import { NETWORK_BLURB, useApp, when } from "../state";
 
 export default function TrainPage() {
   const app = useApp();
   const {
-    dataset, saved, history, job, running, balance, setBalance, context, setContext, calibrate, setCalibrate,
+    dataset, networks, saved, history, job, running, balance, setBalance, context, setContext, calibrate, setCalibrate,
     specification, setSpecification, epochs, setEpochs, enc1, setEnc1, enc2, setEnc2, classification,
   } = app;
 
+  const { batch } = app;
   const stageHistory = job ? job.history.filter((h) => h.stage === job.stage) : [];
 
-  const train = (id: (typeof NETWORKS)[number]["id"]) => {
+  const train = (id: Network) => {
     if (saved[id] && !window.confirm(
       `${NETWORK_LABEL[id]} is already trained on “${dataset}”. Training again replaces it. Continue?`)) return;
     app.train(id);
   };
 
+  const trainAll = () => {
+    const replaced = networks.filter((n) => saved[n]).map((n) => NETWORK_LABEL[n]);
+    if (replaced.length && !window.confirm(
+      `${replaced.join(", ")} ${replaced.length === 1 ? "is" : "are"} already trained on “${dataset}”. Training all replaces ${replaced.length === 1 ? "it" : "them"}. Continue?`)) return;
+    app.trainAll();
+  };
+
+  const batchDone = batch ? batch.filter((i) => i.status === "done").length : 0;
+  const batchFinished = batch ? batch.every((i) => i.status !== "pending" && i.status !== "running") : false;
+  // avanzamento complessivo: reti finite + frazione della rete in corso
+  const batchProgress = batch
+    ? (batch.filter((i) => i.status !== "pending" && i.status !== "running").length +
+        (batch.find((i) => i.status === "running")?.job?.progress ?? 0)) / batch.length
+    : 0;
+
   return (
     <>
       <PageHead title="Train"
-        lead={`Train one of the five networks on “${dataset}”. Training runs in the background — you can browse other pages meanwhile.`} />
+        lead={`Train one of the five networks, or all of them together, on “${dataset}”. Training runs in the background — you can browse other pages meanwhile.`}
+        actions={<button disabled={running} onClick={trainAll}>{running && batch ? "Training all…" : "Train all networks"}</button>} />
 
-      {job && (
+      {batch && (
+        <>
+          <Card title={batchFinished ? `Trained ${batchDone} of ${batch.length} networks` : "Training all networks"}
+            hint="One after the other"
+            actions={
+              !batchFinished ? <button className="secondary" onClick={app.cancelJob}>Cancel</button>
+                : <button className="ghost" onClick={app.dismissBatch} aria-label="Dismiss">×</button>
+            }>
+            <div className="progress-row">
+              <progress value={batchProgress} max={1} aria-label="Overall training progress" />
+              <span>{Math.round(batchProgress * 100)}%</span>
+            </div>
+          </Card>
+          <div className="batch-grid">
+            {batch.map((item) => {
+              const j = item.job;
+              const active = item.status === "running";
+              const hint = active && j?.stage ? j.stage
+                : item.status === "pending" ? "waiting" : item.status;
+              // un grafico per fase (l'autoencoder ne ha due); in corso: solo quella attuale
+              const stages = new Map<string, typeof stageHistory>();
+              for (const h of j?.history ?? []) stages.set(h.stage, [...(stages.get(h.stage) ?? []), h]);
+              return (
+                <Card key={item.network} title={NETWORK_LABEL[item.network]} hint={hint}>
+                  <div className="progress-row">
+                    <progress value={item.status === "done" ? 1 : j?.progress ?? 0} max={1}
+                      aria-label={`${NETWORK_LABEL[item.network]} training progress`} />
+                    <span>{Math.round((item.status === "done" ? 1 : j?.progress ?? 0) * 100)}%</span>
+                  </div>
+                  {item.status === "pending" && <p className="subtle">Waiting for the previous networks to finish.</p>}
+                  {item.status === "error" && <p className="subtle" role="alert">{item.error ?? "Training failed."}</p>}
+                  {[...stages].map(([stage, points]) => (
+                    <div key={stage}>
+                      {stages.size > 1 && <small className="subtle">{stage}</small>}
+                      <LossChart history={points} />
+                    </div>
+                  ))}
+                  {item.status === "done" && (
+                    <p className="job-done"><a href={routeHref("results", j?.result?.run_id)}>View results →</a></p>
+                  )}
+                </Card>
+              );
+            })}
+          </div>
+        </>
+      )}
+
+      {!batch && job && (
         <Card title={`${job.state === "done" ? "Trained" : "Training"} ${job.label}`}
           hint={job.state === "running" && job.stage ? job.stage : job.state}
           actions={
@@ -83,16 +148,16 @@ export default function TrainPage() {
 
       <Card title="Networks" hint={`Trained networks are saved per dataset (${dataset}); training again replaces them.`}>
         <ul className="networks">
-          {NETWORKS.map((n) => {
-            const meta = saved[n.id];
+          {networks.map((n) => {
+            const meta = saved[n];
             const est = estimateSeconds(
-              history.filter((r) => r.action === "train" && r.network === n.id), epochs);
+              history.filter((r) => r.action === "train" && r.network === n), epochs);
             return (
-              <li key={n.id}>
+              <li key={n}>
                 <div className="net-main">
-                  <b>{NETWORK_LABEL[n.id]}</b>
-                  <small>{n.blurb}</small>
-                  {n.id === "autoencoder" && (
+                  <b>{NETWORK_LABEL[n]}</b>
+                  <small>{NETWORK_BLURB[n]}</small>
+                  {n === "autoencoder" && (
                     <span className="inline-fields">
                       <label>1st encoder
                         <select value={enc1} onChange={(e) => setEnc1(Number(e.target.value))}>
@@ -115,13 +180,13 @@ export default function TrainPage() {
                 </span>
                 <div className="net-actions">
                   {est ? <span className="estimate">~{duration(est)}</span> : null}
-                  <button disabled={running} onClick={() => train(n.id)}>{meta ? "Retrain" : "Train"}</button>
+                  <button disabled={running} onClick={() => train(n)}>{meta ? "Retrain" : "Train"}</button>
                 </div>
               </li>
             );
           })}
         </ul>
-        {NETWORKS.some((n) => saved[n.id]) && (
+        {networks.some((n) => saved[n]) && (
           <p className="next"><LinkButton page="test">Test the trained networks →</LinkButton></p>
         )}
       </Card>

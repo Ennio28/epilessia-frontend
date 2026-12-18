@@ -5,7 +5,9 @@ export type Classification = "point" | "group";
 export interface DatasetInfo {
   id: string;
   name: string;
-  source: "synthetic" | "file";
+  source: "synthetic" | "file" | "combined";
+  /** Solo per il dataset combinato `all`: i pazienti inclusi. */
+  patients?: string[];
   samples?: number;
   seizures?: number;
   hours?: number;

@@ -14,13 +14,14 @@ import {
 } from "./api";
 import { NETWORK_LABEL } from "./format";
 
-export const NETWORKS: { id: Network; blurb: string }[] = [
-  { id: "multilayer", blurb: "Feed-forward 29-25-3, weighted error" },
-  { id: "delays", blurb: "Layer-recurrent, delays 1:2, 10 neurons" },
-  { id: "cnn", blurb: "Conv 5×5 ×20 on 29×29 windows" },
-  { id: "lstm", blurb: "LSTM with 75 units" },
-  { id: "autoencoder", blurb: "Two sparse autoencoders + softmax" },
-];
+/** Descrizioni (solo testo): l'elenco delle reti disponibili viene dallo stato, non da qui. */
+export const NETWORK_BLURB: Record<Network, string> = {
+  multilayer: "Feed-forward 29-25-3, weighted error",
+  delays: "Layer-recurrent, delays 1:2, 10 neurons",
+  cnn: "Conv 5×5 ×20 on 29×29 windows",
+  lstm: "LSTM with 75 units",
+  autoencoder: "Two sparse autoencoders + softmax",
+};
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const when = (iso: string) => dateTime.format(new Date(iso));
@@ -28,6 +29,13 @@ export const when = (iso: string) => dateTime.format(new Date(iso));
 export type Theme = "auto" | "light" | "dark";
 export type SavedModels = Partial<Record<Network, EvalResult["meta"] | null>>;
 export type Shown = { title: string; result: EvalResult; history: LossPoint[] | null; runId: number | null };
+/** Una rete dentro di "Train all": le reti vengono addestrate una dopo l'altra. */
+export type BatchItem = {
+  network: Network;
+  status: "pending" | "running" | "done" | "error" | "cancelled";
+  job: Job | null;
+  error: string | null;
+};
 
 /** Stato persistito in localStorage (stesse chiavi della versione a pagina singola). */
 function useStored<T>(key: string, initial: T) {
@@ -49,6 +57,7 @@ interface AppState {
   // dati
   datasets: DatasetInfo[];
   currentDataset: DatasetInfo | undefined;
+  networks: Network[]; // reti note al backend (chiavi di /api/models), nell'ordine del backend
   saved: SavedModels;
   history: RunSummary[]; // esecuzioni del dataset corrente, piu' recenti per prime
   // impostazioni
@@ -70,8 +79,11 @@ interface AppState {
   error: string | null;
   setError: (e: string | null) => void;
   shown: Shown | null;
+  batch: BatchItem[] | null; // "Train all": una voce per rete
   // azioni
   train: (network: Network) => Promise<void>;
+  trainAll: () => Promise<void>;
+  dismissBatch: () => void;
   test: (network: Network) => Promise<void>;
   testAll: () => Promise<void>;
   upload: (file: File | undefined) => Promise<void>;
@@ -103,16 +115,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useStored<Theme>("theme", "auto");
 
   const [saved, setSaved] = useState<SavedModels>({});
+  // l'elenco non si svuota al cambio dataset: si aggiorna solo con una risposta valida
+  const [networks, setNetworks] = useState<Network[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [shown, setShown] = useState<Shown | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [batch, setBatch] = useState<BatchItem[] | null>(null);
+  const [batchActive, setBatchActive] = useState(false);
+  const stopBatch = useRef(false);
   const timer = useRef<number>();
   const datasetRef = useRef(dataset);
   datasetRef.current = dataset;
   const savedRef = useRef(saved);
   savedRef.current = saved;
+  const networksRef = useRef(networks);
+  networksRef.current = networks;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -126,7 +145,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // le risposte arrivate dopo un cambio di dataset vengono scartate
   const refreshSaved = useCallback((ds: string = datasetRef.current) =>
     api.models(ds)
-      .then((m) => { if (datasetRef.current === ds) setSaved(m); })
+      .then((m) => {
+        if (datasetRef.current !== ds) return;
+        setSaved(m);
+        setNetworks(Object.keys(m) as Network[]);
+      })
       .catch(() => { if (datasetRef.current === ds) setSaved({}); }), []);
   const refreshHistoryFor = useCallback((ds: string = datasetRef.current) =>
     api.runs(ds)
@@ -149,7 +172,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setShown(null);
   }, [setDataset]);
 
-  const running = job?.state === "queued" || job?.state === "running";
+  const jobActive = job?.state === "queued" || job?.state === "running";
+  // durante "Train all" resta true anche tra una rete e la successiva
+  const running = jobActive || batchActive;
 
   const poll = (id: string, network: Network, ds: string) => {
     api.job(id).then((j) => {
@@ -185,6 +210,65 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  /** Interroga il job finche' non e' terminato; `onUpdate` riceve ogni aggiornamento. */
+  const waitJob = (id: string, onUpdate: (j: Job) => void) =>
+    new Promise<Job>((resolve, reject) => {
+      const tick = () => api.job(id).then((j) => {
+        onUpdate(j);
+        if (j.state === "queued" || j.state === "running") timer.current = window.setTimeout(tick, 700);
+        else resolve(j);
+      }).catch(reject);
+      tick();
+    });
+
+  const trainAll = async () => {
+    setError(null);
+    if (enc2 > enc1) {
+      setError("Number of features in the first encoder cannot be lower than in the second encoder");
+      return;
+    }
+    const ds = dataset;
+    const params = { dataset: ds, balance, specification, classification, epochs, enc1, enc2, context, calibrate };
+    const patch = (network: Network, p: Partial<BatchItem>) =>
+      setBatch((b) => b && b.map((i) => (i.network === network ? { ...i, ...p } : i)));
+    stopBatch.current = false;
+    const nets = networks;
+    setBatch(nets.map((network) => ({ network, status: "pending", job: null, error: null })));
+    setBatchActive(true);
+    try {
+      // una alla volta: il backend addestra un solo modello per volta
+      for (const network of nets) {
+        if (stopBatch.current) { patch(network, { status: "cancelled" }); continue; }
+        patch(network, { status: "running" });
+        try {
+          const first = await api.train({ ...params, network });
+          setJob(first);
+          patch(network, { job: first });
+          const j = await waitJob(first.id, (u) => { setJob(u); patch(network, { job: u }); });
+          if (j.state === "done" && j.result) {
+            setShown({
+              title: `${NETWORK_LABEL[network]} · trained on ${ds}`,
+              result: j.result, history: j.history, runId: j.result.run_id,
+            });
+            patch(network, { status: "done" });
+            refreshSaved(ds);
+            refreshHistoryFor(ds);
+          } else if (j.state === "error") {
+            patch(network, { status: "error", error: j.error });
+          } else {
+            patch(network, { status: "cancelled" });
+          }
+        } catch (e) {
+          patch(network, { status: "error", error: (e as Error).message });
+        }
+      }
+    } finally {
+      setBatchActive(false);
+    }
+  };
+
+  const dismissBatch = () => { if (!batchActive) setBatch(null); };
+
   const runTest = async (network: Network) => {
     const ds = dataset;
     const result = await api.test({ dataset: ds, network, balance, classification });
@@ -208,10 +292,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setError(null);
     setBusy("all");
     try {
-      for (const n of NETWORKS) {
-        if (!savedRef.current[n.id]) continue;
-        setBusy(`all:${n.id}`);
-        await runTest(n.id);
+      for (const n of networksRef.current) {
+        if (!savedRef.current[n]) continue;
+        setBusy(`all:${n}`);
+        await runTest(n);
       }
     } catch (e) {
       setError((e as Error).message);
@@ -252,17 +336,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const cancelJob = () => { if (job) api.cancel(job.id).catch((e: Error) => setError(e.message)); };
+  // in "Train all" annulla la rete in corso e salta quelle ancora in coda
+  const cancelJob = () => {
+    if (batchActive) stopBatch.current = true;
+    if (job && jobActive) api.cancel(job.id).catch((e: Error) => setError(e.message));
+  };
   const dismissJob = () => { if (!running) setJob(null); };
 
   const value: AppState = {
-    datasets, currentDataset: datasets.find((d) => d.id === dataset), saved, history,
+    datasets, currentDataset: datasets.find((d) => d.id === dataset), networks, saved, history,
     dataset, selectDataset,
     balance, setBalance, classification, setClassification, specification, setSpecification,
     epochs, setEpochs, enc1, setEnc1, enc2, setEnc2, context, setContext, calibrate, setCalibrate,
     theme, setTheme,
-    job, running, busy, error, setError, shown,
-    train, test, testAll, upload, loadRun, cancelJob, dismissJob, refreshHistory,
+    job, running, busy, error, setError, shown, batch,
+    train, trainAll, dismissBatch, test, testAll, upload, loadRun, cancelJob, dismissJob, refreshHistory,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

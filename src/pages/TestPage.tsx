@@ -1,11 +1,11 @@
-import { Card, EmptyState, LinkButton, PageHead, Toggle } from "../components/ui";
+import { Card, EmptyState, LinkButton, PageHead } from "../components/ui";
 import { NETWORK_LABEL, pct } from "../format";
 import { routeHref } from "../router";
-import { NETWORKS, useApp, when } from "../state";
+import { useApp, when } from "../state";
 
 export default function TestPage() {
-  const { dataset, saved, history, running, busy, balance, setBalance, classification, setClassification, test, testAll } = useApp();
-  const trained = NETWORKS.filter((n) => saved[n.id]);
+  const { dataset, networks, saved, history, running, busy, classification, setClassification, test, testAll } = useApp();
+  const trained = networks.filter((n) => saved[n]);
   const idle = !busy && !running;
 
   return (
@@ -29,8 +29,8 @@ export default function TestPage() {
               </label>
             ))}
           </fieldset>
-          <Toggle checked={balance} onChange={setBalance} title="Balanced training set"
-            hint="Selects the network variant trained with a balanced set. The test set is never balanced." />
+          <p className="subtle">Each test uses the latest network saved for this dataset, with the settings it was trained with.
+            The test set is never balanced.</p>
         </div>
       </Card>
 
@@ -41,13 +41,13 @@ export default function TestPage() {
           </EmptyState>
         ) : (
           <ul className="networks tests">
-            {NETWORKS.map((n) => {
-              const meta = saved[n.id];
-              const last = history.find((r) => r.action === "test" && r.network === n.id);
+            {networks.map((n) => {
+              const meta = saved[n];
+              const last = history.find((r) => r.action === "test" && r.network === n);
               return (
-                <li key={n.id} className={meta ? "" : "dim"}>
+                <li key={n} className={meta ? "" : "dim"}>
                   <div className="net-main">
-                    <b>{NETWORK_LABEL[n.id]}</b>
+                    <b>{NETWORK_LABEL[n]}</b>
                     {meta
                       ? <small>Trained {when(meta.trained_at)} · {meta.epochs} epochs</small>
                       : <small>Not trained on this dataset — <a href={routeHref("train")}>train it</a></small>}
@@ -61,8 +61,8 @@ export default function TestPage() {
                     ) : meta ? <span className="subtle">Not tested yet</span> : null}
                   </div>
                   <div className="net-actions">
-                    <button className="secondary" disabled={!meta || !idle} onClick={() => test(n.id)}>
-                      {busy === n.id || busy === `all:${n.id}` ? "Testing…" : last ? "Test again" : "Test"}
+                    <button className="secondary" disabled={!meta || !idle} onClick={() => test(n)}>
+                      {busy === n || busy === `all:${n}` ? "Testing…" : last ? "Test again" : "Test"}
                     </button>
                   </div>
                 </li>

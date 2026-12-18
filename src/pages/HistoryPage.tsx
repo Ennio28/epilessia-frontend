@@ -3,10 +3,10 @@ import { api, type Network, type RunSummary } from "../api";
 import { Card, EmptyState, LinkButton, PageHead } from "../components/ui";
 import { NETWORK_LABEL, duration, pct } from "../format";
 import { routeHref } from "../router";
-import { NETWORKS, useApp, when } from "../state";
+import { useApp, when } from "../state";
 
 export default function HistoryPage() {
-  const { dataset, history: scoped, refreshHistory, setError } = useApp();
+  const { dataset, networks, history: scoped, refreshHistory, setError } = useApp();
   const [allDatasets, setAllDatasets] = useState(false);
   const [everything, setEverything] = useState<RunSummary[]>([]);
   const [action, setAction] = useState<"all" | "train" | "test">("all");
@@ -59,7 +59,7 @@ export default function HistoryPage() {
           <label>Network
             <select value={network} onChange={(e) => setNetwork(e.target.value as typeof network)}>
               <option value="all">All</option>
-              {NETWORKS.map((n) => <option key={n.id} value={n.id}>{NETWORK_LABEL[n.id]}</option>)}
+              {networks.map((n) => <option key={n} value={n}>{NETWORK_LABEL[n]}</option>)}
             </select>
           </label>
           {filtered && <button className="ghost" onClick={() => { setAction("all"); setNetwork("all"); }}>Reset filters</button>}

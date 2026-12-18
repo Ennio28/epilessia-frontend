@@ -2,20 +2,20 @@ import type { ReactNode } from "react";
 import { Card, ClassBar, LinkButton, PageHead } from "../components/ui";
 import { NETWORK_LABEL, pct } from "../format";
 import { routeHref, type Page } from "../router";
-import { NETWORKS, useApp, when } from "../state";
+import { useApp, when } from "../state";
 
 interface Step { n: number; page: Page; title: string; status: string; done: boolean }
 
 export default function OverviewPage() {
-  const { dataset, currentDataset: current, saved, history, running, job } = useApp();
+  const { dataset, currentDataset: current, networks, saved, history, running, job } = useApp();
 
-  const trained = NETWORKS.filter((n) => saved[n.id]).length;
-  const tested = NETWORKS.filter((n) => history.some((r) => r.action === "test" && r.network === n.id)).length;
+  const trained = networks.filter((n) => saved[n]).length;
+  const tested = networks.filter((n) => history.some((r) => r.action === "test" && r.network === n)).length;
   const last = history[0];
 
   const steps: Step[] = [
     { n: 1, page: "data", title: "Choose a dataset", status: current ? `Using “${current.name}”` : "Loading…", done: !!current && !current.error },
-    { n: 2, page: "train", title: "Train a network", status: `${trained} of ${NETWORKS.length} trained`, done: trained > 0 },
+    { n: 2, page: "train", title: "Train a network", status: `${trained} of ${networks.length} trained`, done: trained > 0 },
     { n: 3, page: "test", title: "Test and compare", status: tested ? `${tested} tested` : "Not tested yet", done: tested > 0 },
     { n: 4, page: "results", title: "Review results", status: last ? `Latest: ${when(last.created_at)}` : "No runs yet", done: !!last },
   ];
@@ -24,7 +24,7 @@ export default function OverviewPage() {
   if (running) next = { text: `${job?.label ?? "A network"} is training (${Math.round((job?.progress ?? 0) * 100)}%).`, page: "train", cta: "Follow progress" };
   else if (trained === 0) next = { text: "No network is trained on this dataset yet. Start with a quick training.", page: "train", cta: "Train your first network" };
   else if (tested === 0) next = { text: "You have a trained network. See how well it detects and predicts seizures.", page: "test", cta: "Test it" };
-  else if (trained < NETWORKS.length) next = { text: "Train another architecture to compare it with the ones you have.", page: "train", cta: "Train another network" };
+  else if (trained < networks.length) next = { text: "Train another architecture to compare it with the ones you have.", page: "train", cta: "Train another network" };
   else next = { text: "All networks are trained and tested. Compare them side by side.", page: "test", cta: "Compare networks" };
 
   const goals: { page: Page; title: string; text: ReactNode }[] = [

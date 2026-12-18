@@ -234,3 +234,7 @@ code { font-size: 12px; background: color-mix(in srgb, var(--ink) 8%, transparen
 .goal:hover { border-color: var(--s1); color: var(--ink); }
 .disclaimer { text-align: center; margin-top: 8px; }
 @media (max-width: 760px) { .topbar nav { order: 3; flex-basis: 100%; } .stats { grid-template-columns: 1fr; } }
+
+/* "Train all": un riquadro per rete, i grafici restano tutti visibili */
+.batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-bottom: 16px; }
+@media (max-width: 520px) { .batch-grid { grid-template-columns: 1fr; } }
