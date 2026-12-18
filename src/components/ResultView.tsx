@@ -1,10 +1,8 @@
 import { Component } from "react";
 import type { EvalResult, EventMetrics, LossPoint } from "../api";
-import { duration, insight } from "../format";
+import { duration, insight, perHour } from "../format";
 import { LossChart, TimelineChart } from "./Charts";
 import { MetricPanel } from "./Metrics";
-
-const perHour = (v: number | null) => (v === null ? "–" : v < 10 ? v.toFixed(1) : Math.round(v).toString());
 
 /** Come lo vedrebbe un sistema di allerta: crisi previste/rilevate e falsi allarmi per ora. */
 class EventSummary extends Component<{ ev: EventMetrics }> {

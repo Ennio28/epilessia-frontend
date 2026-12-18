@@ -109,6 +109,24 @@ export interface RunBrief {
   ictal: ClassMetrics;
   events?: EventMetrics | null;
   n_test?: number;
+  /** Campioni per classe del test set (assente nei backend piu' vecchi). */
+  support?: Record<string, number>;
+}
+
+export type LayerKind = "input" | "dense" | "recurrent" | "lstm" | "conv" | "pool" | "flatten" | "encoder" | "output";
+
+/** Un layer della rete, come lo descrive il backend (o come lo ricostruisce `diagram.ts`). */
+export interface LayerSpec {
+  kind: LayerKind;
+  label: string;
+  units: number;
+  shape?: number[];
+  activation?: string;
+  params?: number;
+  delays?: number[];
+  steps?: number;
+  /** Parametri del decoder dell'autoencoder: contano nel totale ma non si disegnano. */
+  decoderParams?: number;
 }
 
 /** Una rete salvata con le sue caratteristiche (GET /api/saved). */
@@ -121,6 +139,12 @@ export interface SavedNetwork {
   base_features: number;
   file_kb: number;
   legacy: boolean;
+  /** Solo backend con versioni: identificatore, se e' la corrente, etichetta e note libere. */
+  version?: string;
+  current?: boolean;
+  label?: string | null;
+  notes?: string | null;
+  layers?: LayerSpec[];
   meta: EvalResult["meta"] & {
     enc1?: number; enc2?: number; split?: "seizures" | "time"; seq_len?: number;
     decision?: { rule: "thresholds" | "argmax"; thresholds?: { preictal: number; ictal: number };
@@ -141,6 +165,23 @@ export interface TrainParams {
   enc2: number;
   context: boolean;
   calibrate: boolean;
+  /** Override per un solo training (il backend li accetta gia'). */
+  split?: "seizures" | "time";
+  seq_len?: number;
+}
+
+/** GET /api/health: `features` elenca le capacita' opzionali ("model_versions", "layers"). */
+export interface Health {
+  ok: boolean;
+  networks: unknown;
+  features?: string[];
+}
+
+/** Errore HTTP con il codice di stato (serve a riconoscere un 404 su una versione sparita). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -153,13 +194,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* risposta non JSON */
     }
-    throw new Error(detail);
+    throw new ApiError(detail, res.status);
   }
   return res.json();
 }
 
 const post = (body: unknown): RequestInit => ({
   method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+const patch = (body: unknown): RequestInit => ({
+  method: "PATCH",
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
@@ -173,12 +220,22 @@ export const api = {
   },
   models: (dataset: string) =>
     request<Record<Network, EvalResult["meta"] | null>>(`/models?dataset=${encodeURIComponent(dataset)}`),
-  saved: (dataset?: string) =>
-    request<SavedNetwork[]>(`/saved${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ""}`),
+  health: () => request<Health>("/health"),
+  saved: (dataset?: string, opts: { versions?: "all" } = {}) => {
+    const q = [
+      dataset ? `dataset=${encodeURIComponent(dataset)}` : "",
+      opts.versions ? `versions=${opts.versions}` : "",
+    ].filter(Boolean).join("&");
+    return request<SavedNetwork[]>(`/saved${q ? `?${q}` : ""}`);
+  },
+  updateVersion: (dataset: string, network: Network, version: string, body: { label?: string | null; notes?: string | null }) =>
+    request<SavedNetwork>(`/models/${encodeURIComponent(dataset)}/${network}/${encodeURIComponent(version)}`, patch(body)),
+  deleteVersion: (dataset: string, network: Network, version: string) =>
+    request<{ deleted: string }>(`/models/${encodeURIComponent(dataset)}/${network}/${encodeURIComponent(version)}`, { method: "DELETE" }),
   deleteModel: (dataset: string, network: Network) =>
     request<{ deleted: string }>(`/models/${encodeURIComponent(dataset)}/${network}`, { method: "DELETE" }),
   train: (p: TrainParams) => request<Job>("/train", post(p)),
-  test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification }) =>
+  test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification; version?: string }) =>
     request<EvalResult>("/test", post(p)),
   job: (id: string) => request<Job>(`/jobs/${id}`),
   cancel: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: "POST" }),

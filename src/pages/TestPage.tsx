@@ -1,11 +1,12 @@
 import { Card, EmptyState, LinkButton, PageHead } from "../components/ui";
 import { NETWORK_LABEL, pct } from "../format";
 import { routeHref } from "../router";
-import { AppComponent, when } from "../state";
+import { AppComponent, pairId, versionName, when } from "../state";
 
 export default class TestPage extends AppComponent {
   render() {
-    const { dataset, networks, saved, history, running, busy, classification, setClassification, test, testAll } = this.app;
+    const { dataset, networks, saved, history, running, busy, classification, setClassification, test, testAll, pinned, unpin, features } = this.app;
+    const versions = features.includes("model_versions");
     const trained = networks.filter((n) => saved[n]);
     const idle = !busy && !running;
 
@@ -30,12 +31,16 @@ export default class TestPage extends AppComponent {
                 </label>
               ))}
             </fieldset>
-            <p className="subtle">Each test uses the latest network saved for this dataset, with the settings it was trained with.
+            <p className="subtle">{versions
+              ? "Each test uses the latest version of the network saved for this dataset, unless you pinned another one from the Networks page. "
+              : "Each test uses the latest network saved for this dataset, "}
+              {versions ? "It runs with the settings that version was trained with. " : "with the settings it was trained with. "}
               The test set is never balanced.</p>
           </div>
         </Card>
 
-        <Card title="Networks" hint="The latest test of each network on this dataset is shown on the right.">
+        <Card title="Networks" hint={versions ? "The latest test of each network on this dataset is shown on the right (it may be of another version)."
+            : "The latest test of each network on this dataset is shown on the right."}>
           {trained.length === 0 ? (
             <EmptyState title="No trained network for this dataset yet.">
               <LinkButton page="train">Train a network</LinkButton>
@@ -45,6 +50,7 @@ export default class TestPage extends AppComponent {
               {networks.map((n) => {
                 const meta = saved[n];
                 const last = history.find((r) => r.action === "test" && r.network === n);
+                const pin = versions ? pinned[pairId(dataset, n)] : undefined;
                 return (
                   <li key={n} className={meta ? "" : "dim"}>
                     <div className="net-main">
@@ -52,6 +58,12 @@ export default class TestPage extends AppComponent {
                       {meta
                         ? <small>Trained {when(meta.trained_at)} · {meta.epochs} epochs</small>
                         : <small>Not trained on this dataset — <a href={routeHref("train")}>train it</a></small>}
+                      {meta && pin && (
+                        <small className="pinned">
+                          <span className="badge">Pinned: {versionName(pin)}</span>{" "}
+                          <button className="ghost" onClick={() => unpin(dataset, n)}>Use latest</button>
+                        </small>
+                      )}
                     </div>
                     <div className="last-test">
                       {last ? (

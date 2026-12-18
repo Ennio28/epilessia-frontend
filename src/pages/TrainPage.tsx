@@ -31,10 +31,16 @@ export default class TrainPage extends AppComponent {
     return out;
   }
 
+  private get versions() {
+    return this.app.features.includes("model_versions");
+  }
+
   private train = (id: Network) => {
     const { dataset, saved, train } = this.app;
-    if (saved[id] && !window.confirm(
-      `${NETWORK_LABEL[id]} is already trained on “${dataset}”. Training again replaces it. Continue?`)) return;
+    const again = this.versions
+      ? "Training again creates a new version; the current one is kept."
+      : "Training again replaces it.";
+    if (saved[id] && !window.confirm(`${NETWORK_LABEL[id]} is already trained on “${dataset}”. ${again} Continue?`)) return;
     train(id);
   };
 
@@ -52,7 +58,7 @@ export default class TrainPage extends AppComponent {
       `Train all ${networks.length} networks on “${dataset}” with ${epochs} epochs, one after the other.`,
       total ? `Estimated time: ${rough ? "roughly " : "about "}${duration(total)}.` : "",
       total > 3600 ? "That is long: fewer epochs (Quick or Standard) are usually enough, the best epoch on validation is kept anyway." : "",
-      replaced.length ? `${replaced.join(", ")} will be replaced.` : "",
+      replaced.length ? `${replaced.join(", ")} ${this.versions ? "will get a new version (the current ones are kept)." : "will be replaced."}` : "",
       "Continue?",
     ].filter(Boolean);
     if (!window.confirm(lines.join("\n\n"))) return;
@@ -63,7 +69,7 @@ export default class TrainPage extends AppComponent {
     const app = this.app;
     const {
       dataset, networks, saved, history, job, running, balance, setBalance, context, setContext, calibrate, setCalibrate,
-      specification, setSpecification, epochs, setEpochs, enc1, setEnc1, enc2, setEnc2, classification, batch,
+      specification, setSpecification, epochs, setEpochs, enc1, setEnc1, enc2, setEnc2, classification, batch, retrain,
     } = app;
 
     const stageHistory = job ? job.history.filter((h) => h.stage === job.stage) : [];
@@ -163,6 +169,15 @@ export default class TrainPage extends AppComponent {
         )}
 
         <Card title="Training settings" hint="Applied to the next training you start.">
+          {retrain && (
+            <p className="insights" role="status">
+              Settings loaded from {retrain.source}.
+              {(retrain.split || retrain.seq_len) && ` The next ${NETWORK_LABEL[retrain.network]} training also uses${
+                retrain.split ? ` the ${retrain.split === "seizures" ? "split by seizures" : "split by time"}` : ""}${
+                retrain.split && retrain.seq_len ? " and" : ""}${retrain.seq_len ? ` ${retrain.seq_len} s sequences` : ""}.`}
+              {" "}<button className="ghost" onClick={app.dismissRetrain}>Dismiss</button>
+            </p>
+          )}
           <div className="settings-grid">
             <Toggle checked={balance} onChange={setBalance} title="Balance training set"
               hint="As many interictal as seizure samples. The test set is never balanced." />
@@ -199,7 +214,7 @@ export default class TrainPage extends AppComponent {
           </p>
         </Card>
 
-        <Card title="Networks" hint={`Trained networks are saved per dataset (${dataset}); training again replaces them.`}>
+        <Card title="Networks" hint={`Trained networks are saved per dataset (${dataset}); ${this.versions ? "training again creates a new version." : "training again replaces them."}`}>
           <ul className="networks">
             {networks.map((n) => {
               const meta = saved[n];

@@ -1,6 +1,7 @@
 import { Component, createContext, type ReactNode } from "react";
 import {
   api,
+  ApiError,
   type Classification,
   type DatasetInfo,
   type EvalResult,
@@ -8,9 +9,12 @@ import {
   type LossPoint,
   type Network,
   type RunSummary,
+  type SavedNetwork,
   type Specification,
+  type TrainParams,
 } from "./api";
 import { NETWORK_LABEL } from "./format";
+import { DEFAULT_FILTERS, sanitizeNetworksFilters, type NetworksFilters } from "./networks";
 
 /** Descrizioni (solo testo): l'elenco delle reti disponibili viene dallo stato, non da qui. */
 export const NETWORK_BLURB: Record<Network, string> = {
@@ -27,6 +31,16 @@ export const when = (iso: string) => dateTime.format(new Date(iso));
 export type Theme = "auto" | "light" | "dark";
 export type SavedModels = Partial<Record<Network, EvalResult["meta"] | null>>;
 export type Shown = { title: string; result: EvalResult; history: LossPoint[] | null; runId: number | null };
+/** Versione di una rete scelta per i test (non persistita: dopo un ricaricamento si torna alla corrente). */
+export type PinnedVersion = { version: string; label: string | null; trained_at: string };
+/** Impostazioni caricate da una rete salvata con "Retrain": `split` e `seq_len` valgono per un solo training. */
+export type RetrainInfo = { network: Network; source: string; split?: "seizures" | "time"; seq_len?: number };
+
+/** Chiave di `pinned`: "dataset/rete". */
+export const pairId = (dataset: string, network: Network) => `${dataset}/${network}`;
+/** Nome breve di una versione: l'etichetta se c'e', altrimenti la data. */
+export const versionName = (v: { label: string | null; trained_at: string }) => v.label || when(v.trained_at);
+
 /** Una rete dentro di "Train all": le reti vengono addestrate una dopo l'altra. */
 export type BatchItem = {
   network: Network;
@@ -47,11 +61,13 @@ interface Persisted {
   context: boolean;
   calibrate: boolean;
   theme: Theme;
+  networksFilters: NetworksFilters;
 }
 
 const STORED_DEFAULTS: Persisted = {
   dataset: "synthetic", balance: false, classification: "point", specification: "prediction",
   epochs: 50, enc1: 25, enc2: 25, context: true, calibrate: true, theme: "auto",
+  networksFilters: DEFAULT_FILTERS,
 };
 const STORED_KEYS = Object.keys(STORED_DEFAULTS) as (keyof Persisted)[];
 
@@ -63,6 +79,8 @@ function readStored(): Persisted {
       if (raw !== null) out[key] = JSON.parse(raw);
     } catch { /* valore illeggibile: resta il default */ }
   }
+  // readStored non valida il JSON: i filtri hanno una forma precisa e si ripuliscono qui
+  out.networksFilters = sanitizeNetworksFilters(out.networksFilters);
   return out as unknown as Persisted;
 }
 
@@ -78,6 +96,9 @@ interface ProviderState extends Persisted {
   busy: string | null;
   batch: BatchItem[] | null;
   batchActive: boolean;
+  features: string[]; // capacita' opzionali dichiarate da /api/health
+  pinned: Record<string, PinnedVersion>; // "dataset/rete" -> versione da usare nei test
+  retrain: RetrainInfo | null;
 }
 
 /** Quello che i componenti leggono dal context. */
@@ -100,6 +121,14 @@ export interface AppState {
   context: boolean; setContext: (v: boolean) => void;
   calibrate: boolean; setCalibrate: (v: boolean) => void;
   theme: Theme; setTheme: (v: Theme) => void;
+  networksFilters: NetworksFilters; setNetworksFilters: (v: NetworksFilters) => void;
+  features: string[];
+  pinned: Record<string, PinnedVersion>;
+  pinVersion: (n: SavedNetwork) => void;
+  unpin: (dataset: string, network: Network, version?: string) => void;
+  retrain: RetrainInfo | null;
+  retrainFrom: (n: SavedNetwork) => void;
+  dismissRetrain: () => void;
   // lavori in corso
   job: Job | null;
   running: boolean;
@@ -150,6 +179,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
     ...readStored(),
     datasets: [], saved: {}, networks: [], history: [],
     shown: null, job: null, error: null, busy: null, batch: null, batchActive: false,
+    features: [], pinned: {}, retrain: null,
   };
 
   // non e' stato di rendering: serve solo ai cicli asincroni
@@ -161,6 +191,9 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
     this.persist();
     this.refreshDatasets();
     this.loadDataset(this.state.dataset);
+    // un backend vecchio non ha le capacita' (o non risponde): si resta in modalita' semplice
+    api.health().then((h) => this.setState({ features: Array.isArray(h.features) ? h.features : [] }))
+      .catch(() => this.setState({ features: [] }));
   }
 
   componentDidUpdate(_props: unknown, prev: ProviderState) {
@@ -233,6 +266,56 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
   private setContext = this.setter("context");
   private setCalibrate = this.setter("calibrate");
   private setTheme = this.setter("theme");
+  private setNetworksFilters = this.setter("networksFilters");
+
+  // ------------------------------------------------------------ versioni, "Use for Test" e "Retrain"
+  private pinVersion = (n: SavedNetwork) => {
+    if (!n.version) return;
+    const pin: PinnedVersion = { version: n.version, label: n.label ?? null, trained_at: n.meta.trained_at };
+    this.setState((s) => ({
+      dataset: n.dataset, shown: n.dataset === s.dataset ? s.shown : null,
+      pinned: { ...s.pinned, [pairId(n.dataset, n.network)]: pin },
+    }));
+  };
+
+  /** Senza `version` toglie sempre il pin della coppia; con `version` solo se e' proprio quella. */
+  private unpin = (dataset: string, network: Network, version?: string) => {
+    this.setState((s) => {
+      const key = pairId(dataset, network);
+      const cur = s.pinned[key];
+      if (!cur || (version !== undefined && cur.version !== version)) return null;
+      const rest = { ...s.pinned };
+      delete rest[key];
+      return { pinned: rest };
+    });
+  };
+
+  /** Carica nelle impostazioni di training quelle di una rete salvata; non avvia il training. */
+  private retrainFrom = (n: SavedNetwork) => {
+    const m = n.meta;
+    const specs: Specification[] = ["prediction", "detection", "none"];
+    const patch: Partial<Persisted> = { dataset: n.dataset };
+    if (Number.isFinite(m.epochs)) patch.epochs = Math.min(1000, Math.max(1, Math.round(m.epochs)));
+    if (typeof m.balance === "boolean") patch.balance = m.balance;
+    // la specifica pesa solo le reti multilayer: per le altre il meta contiene "none" e non va copiata
+    if ((n.network === "multilayer" || n.network === "delays") && specs.includes(m.specification as Specification)) {
+      patch.specification = m.specification as Specification;
+    }
+    if (n.network === "autoencoder") {
+      if (typeof m.enc1 === "number") patch.enc1 = m.enc1;
+      if (typeof m.enc2 === "number") patch.enc2 = m.enc2;
+    }
+    if (n.network !== "cnn" && Array.isArray(m.context)) patch.context = m.context.length > 0;
+    if (typeof m.calibrated === "boolean") patch.calibrate = m.calibrated;
+    const source = `${NETWORK_LABEL[n.network]} of “${n.dataset}”, trained ${when(m.trained_at)}${n.label ? ` (${n.label})` : ""}`;
+    this.setState((s) => ({
+      ...(patch as Pick<ProviderState, keyof Persisted>),
+      shown: n.dataset === s.dataset ? s.shown : null,
+      retrain: { network: n.network, source, split: m.split, seq_len: n.network === "lstm" ? m.seq_len : undefined },
+    }));
+  };
+
+  private dismissRetrain = () => this.setState({ retrain: null });
 
   private selectDataset = (id: string) => this.setState({ dataset: id, shown: null });
   private setError = (error: string | null) => this.setState({ error });
@@ -260,6 +343,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
             result: j.result, history: j.history, runId: j.result.run_id,
           },
         });
+        this.unpin(ds, network);
         this.refreshSaved(ds);
         this.refreshHistoryFor(ds);
       } else if (j.state === "error") {
@@ -279,9 +363,16 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       this.setState({ error: "Number of features in the first encoder cannot be lower than in the second encoder" });
       return;
     }
+    // split e seq_len caricati da "Retrain" valgono solo per questo training
+    const { retrain } = this.state;
+    const extra: Partial<TrainParams> = {};
+    if (retrain && retrain.network === network) {
+      if (retrain.split) extra.split = retrain.split;
+      if (retrain.seq_len && retrain.seq_len > 1) extra.seq_len = retrain.seq_len;
+    }
     try {
-      const j = await api.train({ dataset, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate });
-      this.setState({ job: j });
+      const j = await api.train({ dataset, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate, ...extra });
+      this.setState({ job: j, retrain: retrain && retrain.network === network ? null : retrain });
       this.poll(j.id, network, dataset);
     } catch (e) {
       this.setState({ error: (e as Error).message });
@@ -335,6 +426,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
               },
             });
             this.patchBatch(network, { status: "done" });
+            this.unpin(ds, network);
             this.refreshSaved(ds);
             this.refreshHistoryFor(ds);
           } else if (j.state === "error") {
@@ -365,10 +457,25 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
 
   // ------------------------------------------------------------ test, upload, storico
   private runTest = async (network: Network) => {
-    const { dataset: ds, balance, classification } = this.state;
-    const result = await api.test({ dataset: ds, network, balance, classification });
+    const { dataset: ds, balance, classification, features, pinned } = this.state;
+    // la versione si manda solo se il backend la gestisce: uno vecchio la ignorerebbe e testerebbe la rete corrente
+    const pin = features.includes("model_versions") ? pinned[pairId(ds, network)] : undefined;
+    let result: EvalResult;
+    try {
+      result = await api.test({ dataset: ds, network, balance, classification, ...(pin ? { version: pin.version } : {}) });
+    } catch (e) {
+      if (pin && e instanceof ApiError && e.status === 404) {
+        this.unpin(ds, network);
+        throw new Error(`The pinned version of the ${NETWORK_LABEL[network]} no longer exists: the latest one will be used. Try again.`);
+      }
+      throw e;
+    }
+    if (this.state.dataset !== ds) return; // il dataset e' cambiato mentre il test girava
     this.setState({
-      shown: { title: `${NETWORK_LABEL[network]} · tested on ${ds}`, result, history: null, runId: result.run_id },
+      shown: {
+        title: `${NETWORK_LABEL[network]} · tested on ${ds}${pin ? ` · version ${versionName(pin)}` : ""}`,
+        result, history: null, runId: result.run_id,
+      },
     });
   };
 
@@ -447,6 +554,9 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       context: s.context, setContext: this.setContext,
       calibrate: s.calibrate, setCalibrate: this.setCalibrate,
       theme: s.theme, setTheme: this.setTheme,
+      networksFilters: s.networksFilters, setNetworksFilters: this.setNetworksFilters,
+      features: s.features, pinned: s.pinned, pinVersion: this.pinVersion, unpin: this.unpin,
+      retrain: s.retrain, retrainFrom: this.retrainFrom, dismissRetrain: this.dismissRetrain,
       job: s.job, running: this.running, busy: s.busy, error: s.error, setError: this.setError,
       shown: s.shown, batch: s.batch,
       train: this.train, trainAll: this.trainAll, dismissBatch: this.dismissBatch,
