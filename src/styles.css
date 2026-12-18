@@ -54,7 +54,7 @@ small { display: block; font-size: 12px; font-weight: 400; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 820px) { .grid-2 { grid-template-columns: 1fr; } }
 
-button, select, input[type="number"] { font: inherit; color: inherit; }
+button, select, input[type="number"], input[type="date"], input[type="text"], textarea { font: inherit; color: inherit; }
 button { padding: 6px 14px; border: 1px solid var(--s1); background: var(--s1); color: #fff; border-radius: 6px; cursor: pointer; font-weight: 550; }
 button.secondary { background: transparent; color: var(--ink); border-color: var(--border); }
 button.ghost { background: transparent; color: var(--ink-2); border-color: transparent; padding: 4px 8px; }
@@ -63,7 +63,9 @@ button:hover:not(:disabled) { filter: brightness(1.08); }
 button.secondary:hover:not(:disabled), button.ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 7%, transparent); filter: none; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
-select, input[type="number"] { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+select, input[type="number"], input[type="date"], input[type="text"], textarea { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; }
+textarea { width: 100%; resize: vertical; }
+input[type="text"] { width: 100%; }
 input[type="number"] { width: 88px; }
 
 .choices { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
@@ -257,3 +259,52 @@ code { font-size: 12px; background: color-mix(in srgb, var(--ink) 8%, transparen
 .mini p.subtle { margin-top: 4px; font-size: 12px; }
 .card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 b.best { color: var(--s1); }
+
+/* schema della rete (NetworkDiagram) */
+.nd { margin: 4px 0 8px; }
+.nd .chart-wrap { margin: 0 auto; }
+.nd-edge { stroke: var(--axis); stroke-width: 1; opacity: 0.7; }
+.nd-band { fill: color-mix(in srgb, var(--axis) 35%, transparent); stroke: none; }
+.nd-band.on { fill: color-mix(in srgb, var(--s1) 25%, transparent); }
+.nd-node { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
+.nd-node.on { stroke: var(--ink); }
+.nd-map { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; }
+.nd-map.on, .nd-block.on { stroke: var(--ink); }
+.nd-block { fill: color-mix(in srgb, var(--s1) 10%, var(--surface)); stroke: var(--muted); stroke-width: 1.5; }
+.nd-ring path { stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; }
+.nd-title { fill: var(--ink); font-size: 12px; font-weight: 600; }
+.nd-sub { fill: var(--muted); font-size: 11px; }
+.nd-compact .nd-title { font-size: 10px; }
+.nd .chart-figure figcaption, .nd figcaption { margin-top: 6px; }
+.nd figcaption code { white-space: normal; font-size: 12px; }
+.nd-approx { color: var(--danger-ink); font-weight: 550; margin-left: 6px; }
+.nd-pair h3 { margin-top: 12px; }
+.nd-diff th, .nd-diff td { background: color-mix(in srgb, var(--s2) 12%, transparent); font-weight: 550; }
+.diff-mark { color: var(--s2); }
+.nd-compare table { margin-bottom: 4px; }
+.nd-compare td { white-space: normal; }
+.net-card-wrap { min-width: 0; outline: none; }
+.net-card-wrap:focus-visible { outline: 2px solid var(--s1); outline-offset: 3px; border-radius: 10px; }
+.nd-version-pick { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; color: var(--ink-2); }
+.nd-version-pick select { max-width: 100%; }
+.nd-note-text { margin: 6px 0 0; white-space: pre-wrap; font-size: 13px; }
+.nd-notes { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.nd-notes label { color: var(--ink-2); font-weight: 550; margin-top: 4px; }
+.nd-delta-line { margin-top: 8px; }
+
+/* differenze tra versioni: segno e freccia dicono il verso, il colore il giudizio */
+.delta { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta.better { color: var(--ok); }
+.delta.worse { color: var(--danger-ink); }
+.delta.none, .delta.same { color: var(--muted); }
+.delta-pair { display: inline-flex; gap: 12px; }
+.delta-cell { font-size: 12.5px; }
+
+/* filtri della pagina Networks */
+.net-filters { align-items: flex-end; }
+.net-filters > label:not(.check) { flex-direction: column; align-items: flex-start; gap: 2px; }
+.net-filters .check { color: var(--ink-2); }
+.net-filters fieldset { min-width: 0; }
+.net-filters legend { font-weight: 550; color: var(--ink-2); font-size: 12.5px; margin-bottom: 2px; }
+.net-filters .nf-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.net-filters input[type="number"] { width: 80px; }

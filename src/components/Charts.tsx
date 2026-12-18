@@ -16,7 +16,7 @@ function fraction(e: PointerEvent<Element>, el: Element | null): number {
 }
 
 /** Cella evidenziata dopo un tasto (frecce / Esc); `undefined` se il tasto non interessa. */
-function stepHover(key: string, hover: number | null, n: number): number | null | undefined {
+export function stepHover(key: string, hover: number | null, n: number): number | null | undefined {
   if (key === "ArrowLeft") return Math.max(0, (hover ?? n) - 1);
   if (key === "ArrowRight") return Math.min(n - 1, (hover ?? -1) + 1);
   if (key === "Escape") return null;

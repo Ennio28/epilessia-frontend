@@ -82,3 +82,30 @@ export function estimateSeconds(
   const perEpoch = done.reduce((a, r) => a + r.duration_s! / r.epochs!, 0) / done.length;
   return perEpoch * epochs;
 }
+
+/** Falsi allarmi per ora: un decimale sotto 10, intero sopra; null -> "–". */
+export function perHour(v: number | null | undefined): string {
+  return v === null || v === undefined ? "–" : v < 10 ? v.toFixed(1) : Math.round(v).toString();
+}
+
+/** AUC con due decimali; null -> "–". */
+export function auc(v: number | null | undefined): string {
+  return v === null || v === undefined ? "–" : v.toFixed(2);
+}
+
+/** Differenza con segno esplicito: +0.03, −0.12 (meno tipografico); zero (anche dopo l'arrotondamento) senza segno. */
+export function signedDelta(v: number | null | undefined, digits = 2): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return "–";
+  const text = Math.abs(v).toFixed(digits);
+  if (Number(text) === 0) return (0).toFixed(digits);
+  return `${v > 0 ? "+" : "−"}${text}`;
+}
+
+export type DeltaTone = "better" | "worse" | "same" | "none";
+
+/** Giudizio su una differenza: `lowerIsBetter` per le metriche da minimizzare (falsi allarmi); `epsilon` = soglia sotto cui e' "same". */
+export function deltaTone(delta: number | null | undefined, lowerIsBetter = false, epsilon = 0): DeltaTone {
+  if (delta === null || delta === undefined || Number.isNaN(delta)) return "none";
+  if (Math.abs(delta) <= epsilon) return "same";
+  return (delta < 0) === lowerIsBetter ? "better" : "worse";
+}

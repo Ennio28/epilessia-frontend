@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { clock, duration, estimateSeconds, insight, niceTicks, pct, runs, timelinePosition } from "./format";
+import {
+  auc, clock, deltaTone, duration, estimateSeconds, insight, niceTicks, pct, perHour, runs, signedDelta, timelinePosition,
+} from "./format";
 
 describe("pct", () => {
   it("formats ratios as percentages", () => {
@@ -71,5 +73,53 @@ describe("estimateSeconds", () => {
   it("returns null without usable history", () => {
     expect(estimateSeconds([], 50)).toBeNull();
     expect(estimateSeconds([{ duration_s: null, epochs: 5 }], 50)).toBeNull();
+  });
+});
+
+describe("perHour / auc", () => {
+  it("formats false alarms per hour", () => {
+    expect(perHour(2.345)).toBe("2.3");
+    expect(perHour(12.6)).toBe("13");
+    expect(perHour(null)).toBe("–");
+    expect(perHour(undefined)).toBe("–");
+  });
+  it("formats AUC with two decimals", () => {
+    expect(auc(0.8765)).toBe("0.88");
+    expect(auc(null)).toBe("–");
+  });
+});
+
+describe("signedDelta", () => {
+  it("always shows the sign of a change", () => {
+    expect(signedDelta(0.034)).toBe("+0.03");
+    expect(signedDelta(-0.124)).toBe("−0.12");
+    expect(signedDelta(1.26, 1)).toBe("+1.3");
+  });
+  it("shows no sign for zero, also after rounding", () => {
+    expect(signedDelta(0)).toBe("0.00");
+    expect(signedDelta(-0.001)).toBe("0.00");
+    expect(signedDelta(0.004, 2)).toBe("0.00");
+  });
+  it("shows a dash when a value is missing", () => {
+    expect(signedDelta(null)).toBe("–");
+    expect(signedDelta(undefined)).toBe("–");
+    expect(signedDelta(Number.NaN)).toBe("–");
+  });
+});
+
+describe("deltaTone", () => {
+  it("higher is better by default", () => {
+    expect(deltaTone(0.05, false)).toBe("better");
+    expect(deltaTone(-0.05, false)).toBe("worse");
+  });
+  it("lower is better for false alarms", () => {
+    expect(deltaTone(-1, true)).toBe("better");
+    expect(deltaTone(1, true)).toBe("worse");
+  });
+  it("is neutral for zero, within the epsilon, or missing values", () => {
+    expect(deltaTone(0, true)).toBe("same");
+    expect(deltaTone(0.004, false, 0.005)).toBe("same");
+    expect(deltaTone(null, false)).toBe("none");
+    expect(deltaTone(undefined, true)).toBe("none");
   });
 });
