@@ -3,6 +3,7 @@ import { PAGES, legacyRunHash, parseRoute, routeHref, type Route } from "./route
 import { AppComponent, AppProvider } from "./state";
 import DataPage from "./pages/DataPage";
 import HistoryPage from "./pages/HistoryPage";
+import NetworksPage from "./pages/NetworksPage";
 import OverviewPage from "./pages/OverviewPage";
 import ResultsPage from "./pages/ResultsPage";
 import TestPage from "./pages/TestPage";
@@ -101,6 +102,7 @@ class Shell extends AppComponent<object, { route: Route }> {
           {route.page === "overview" && <OverviewPage />}
           {route.page === "data" && <DataPage />}
           {route.page === "train" && <TrainPage />}
+          {route.page === "networks" && <NetworksPage />}
           {route.page === "test" && <TestPage />}
           {route.page === "results" && <ResultsPage route={route} />}
           {route.page === "history" && <HistoryPage />}

@@ -1,11 +1,36 @@
-import type { Network } from "../api";
+import type { Job, Network } from "../api";
 import { LossChart } from "../components/Charts";
 import { Card, LinkButton, PageHead, Toggle } from "../components/ui";
 import { NETWORK_LABEL, duration, estimateSeconds } from "../format";
 import { routeHref } from "../router";
 import { AppComponent, NETWORK_BLURB, when } from "../state";
 
+// secondi per epoca ogni 100.000 vettori di training, misurati su un paziente reale (stima di massima
+// usata solo finche' una rete non e' mai stata addestrata su quel dataset)
+const SECONDS_PER_EPOCH_100K: Record<Network, number> = {
+  multilayer: 0.7, delays: 3.5, cnn: 0.3, lstm: 1.7, autoencoder: 1.7,
+};
+
+function timing(j: Job | null): string {
+  if (!j || j.elapsed_s === null || j.elapsed_s === undefined) return "";
+  const left = j.remaining_s !== null && j.remaining_s !== undefined ? ` · ~${duration(j.remaining_s)} left` : "";
+  return ` · ${duration(j.elapsed_s)} elapsed${left}`;
+}
+
 export default class TrainPage extends AppComponent {
+  /** Stima della durata di ogni rete: dallo storico di questo dataset se c'e', altrimenti di massima. */
+  private estimates(): Map<Network, { seconds: number; rough: boolean }> {
+    const { networks, history, epochs, currentDataset } = this.app;
+    const fitVectors = (currentDataset?.samples ?? 0) * 0.6; // ~60% della registrazione e' blocco di fit
+    const out = new Map<Network, { seconds: number; rough: boolean }>();
+    for (const n of networks) {
+      const known = estimateSeconds(history.filter((r) => r.action === "train" && r.network === n), epochs);
+      if (known) out.set(n, { seconds: known, rough: false });
+      else if (fitVectors) out.set(n, { seconds: SECONDS_PER_EPOCH_100K[n] * epochs * fitVectors / 1e5, rough: true });
+    }
+    return out;
+  }
+
   private train = (id: Network) => {
     const { dataset, saved, train } = this.app;
     if (saved[id] && !window.confirm(
@@ -14,10 +39,23 @@ export default class TrainPage extends AppComponent {
   };
 
   private trainAll = () => {
-    const { dataset, networks, saved, trainAll } = this.app;
+    const { dataset, networks, saved, trainAll, epochs } = this.app;
+    if (!networks.length) {
+      this.app.setError("The list of networks has not been loaded yet: check that the backend is running.");
+      return;
+    }
+    const est = this.estimates();
+    const total = [...est.values()].reduce((a, e) => a + e.seconds, 0);
+    const rough = [...est.values()].some((e) => e.rough);
     const replaced = networks.filter((n) => saved[n]).map((n) => NETWORK_LABEL[n]);
-    if (replaced.length && !window.confirm(
-      `${replaced.join(", ")} ${replaced.length === 1 ? "is" : "are"} already trained on “${dataset}”. Training all replaces ${replaced.length === 1 ? "it" : "them"}. Continue?`)) return;
+    const lines = [
+      `Train all ${networks.length} networks on “${dataset}” with ${epochs} epochs, one after the other.`,
+      total ? `Estimated time: ${rough ? "roughly " : "about "}${duration(total)}.` : "",
+      total > 3600 ? "That is long: fewer epochs (Quick or Standard) are usually enough, the best epoch on validation is kept anyway." : "",
+      replaced.length ? `${replaced.join(", ")} will be replaced.` : "",
+      "Continue?",
+    ].filter(Boolean);
+    if (!window.confirm(lines.join("\n\n"))) return;
     trainAll();
   };
 
@@ -36,6 +74,13 @@ export default class TrainPage extends AppComponent {
       ? (batch.filter((i) => i.status !== "pending" && i.status !== "running").length +
           (batch.find((i) => i.status === "running")?.job?.progress ?? 0)) / batch.length
       : 0;
+    const est = this.estimates();
+    // tempo che manca a tutto il batch: stima del job in corso + stime delle reti in coda
+    const runningItem = batch?.find((i) => i.status === "running");
+    const batchLeft = batch && !batchFinished
+      ? (runningItem?.job?.remaining_s ?? est.get(runningItem?.network as Network)?.seconds ?? 0)
+        + batch.filter((i) => i.status === "pending").reduce((a, i) => a + (est.get(i.network)?.seconds ?? 0), 0)
+      : 0;
 
     return (
       <>
@@ -46,7 +91,8 @@ export default class TrainPage extends AppComponent {
         {batch && (
           <>
             <Card title={batchFinished ? `Trained ${batchDone} of ${batch.length} networks` : "Training all networks"}
-              hint="One after the other"
+              hint={batchFinished ? "Saved networks are listed on the Networks page"
+                : `One after the other${batchLeft ? ` · about ${duration(batchLeft)} left` : ""}`}
               actions={
                 !batchFinished ? <button className="secondary" onClick={app.cancelJob}>Cancel</button>
                   : <button className="ghost" onClick={app.dismissBatch} aria-label="Dismiss">×</button>
@@ -55,13 +101,19 @@ export default class TrainPage extends AppComponent {
                 <progress value={batchProgress} max={1} aria-label="Overall training progress" />
                 <span>{Math.round(batchProgress * 100)}%</span>
               </div>
+              {batchDone > 0 && (
+                <p className="job-done"><a href={routeHref("networks")}>Compare the {batchDone} saved network{batchDone === 1 ? "" : "s"} →</a></p>
+              )}
             </Card>
             <div className="batch-grid">
               {batch.map((item) => {
                 const j = item.job;
                 const active = item.status === "running";
-                const hint = active && j?.stage ? j.stage
-                  : item.status === "pending" ? "waiting" : item.status;
+                const e = est.get(item.network);
+                const hint = active ? `${j?.stage || "starting"}${timing(j)}`
+                  : item.status === "pending" ? `waiting${e ? ` · ${e.rough ? "≈" : "~"}${duration(e.seconds)}` : ""}`
+                  : item.status === "done" ? `saved${j?.elapsed_s ? ` · took ${duration(j.elapsed_s)}` : ""}`
+                  : item.status;
                 // un grafico per fase (l'autoencoder ne ha due); in corso: solo quella attuale
                 const stages = new Map<string, typeof stageHistory>();
                 for (const h of j?.history ?? []) stages.set(h.stage, [...(stages.get(h.stage) ?? []), h]);
@@ -92,7 +144,7 @@ export default class TrainPage extends AppComponent {
 
         {!batch && job && (
           <Card title={`${job.state === "done" ? "Trained" : "Training"} ${job.label}`}
-            hint={job.state === "running" && job.stage ? job.stage : job.state}
+            hint={job.state === "running" ? `${job.stage || "starting"}${timing(job)}` : job.state === "error" ? (job.error ?? "error") : job.state}
             actions={
               running ? <button className="secondary" onClick={app.cancelJob}>Cancel</button>
                 : <button className="ghost" onClick={app.dismissJob} aria-label="Dismiss">×</button>
@@ -151,8 +203,7 @@ export default class TrainPage extends AppComponent {
           <ul className="networks">
             {networks.map((n) => {
               const meta = saved[n];
-              const est = estimateSeconds(
-                history.filter((r) => r.action === "train" && r.network === n), epochs);
+              const ne = est.get(n);
               return (
                 <li key={n}>
                   <div className="net-main">
@@ -180,7 +231,8 @@ export default class TrainPage extends AppComponent {
                     )}
                   </span>
                   <div className="net-actions">
-                    {est ? <span className="estimate">~{duration(est)}</span> : null}
+                    {ne ? <span className="estimate" title={ne.rough ? "Rough estimate from the dataset size" : "From earlier trainings on this dataset"}>
+                      {ne.rough ? "≈" : "~"}{duration(ne.seconds)}</span> : null}
                     <button disabled={running} onClick={() => this.train(n)}>{meta ? "Retrain" : "Train"}</button>
                   </div>
                 </li>
@@ -188,7 +240,10 @@ export default class TrainPage extends AppComponent {
             })}
           </ul>
           {networks.some((n) => saved[n]) && (
-            <p className="next"><LinkButton page="test">Test the trained networks →</LinkButton></p>
+            <p className="next">
+              <LinkButton page="networks">See the saved networks</LinkButton>{" "}
+              <LinkButton page="test" secondary>Test them →</LinkButton>
+            </p>
           )}
         </Card>
       </>

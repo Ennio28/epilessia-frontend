@@ -119,6 +119,14 @@ export interface AppState {
   cancelJob: () => void;
   dismissJob: () => void;
   refreshHistory: () => Promise<void>;
+  refreshSaved: () => Promise<void>;
+}
+
+/** I job vivono nella memoria del backend: dopo un riavvio del server non esistono piu'. */
+export function jobError(e: Error): string {
+  return /job non trovato|failed to fetch|networkerror/i.test(e.message)
+    ? "The server was restarted or is unreachable, so this training was lost. Start it again."
+    : e.message;
 }
 
 const Ctx = createContext<AppState | null>(null);
@@ -210,6 +218,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       .catch(() => { if (this.state.dataset === ds) this.setState({ history: [] }); });
 
   private refreshHistory = () => this.refreshHistoryFor();
+  private refreshSavedNow = async () => { await this.refreshSaved(); };
 
   // ------------------------------------------------------------ impostazioni
   private setter<K extends keyof Persisted>(key: K) {
@@ -256,7 +265,11 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       } else if (j.state === "error") {
         this.setState({ error: j.error });
       }
-    }).catch((e: Error) => this.setState({ error: e.message }));
+    }).catch((e: Error) => this.setState((s) => ({
+      error: jobError(e),
+      // il job non esiste piu': lo si segna come fallito, cosi' i pulsanti si riabilitano
+      job: s.job && s.job.id === id ? { ...s.job, state: "error", error: jobError(e) } : s.job,
+    })));
   };
 
   private train = async (network: Network) => {
@@ -330,7 +343,8 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
             this.patchBatch(network, { status: "cancelled" });
           }
         } catch (e) {
-          this.patchBatch(network, { status: "error", error: (e as Error).message });
+          this.patchBatch(network, { status: "error", error: jobError(e as Error) });
+          this.setState((s) => ({ job: s.job && s.job.state === "running" ? { ...s.job, state: "error" } : s.job }));
         }
       }
     } finally {
@@ -438,6 +452,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       train: this.train, trainAll: this.trainAll, dismissBatch: this.dismissBatch,
       test: this.test, testAll: this.testAll, upload: this.upload, loadRun: this.loadRun,
       cancelJob: this.cancelJob, dismissJob: this.dismissJob, refreshHistory: this.refreshHistory,
+      refreshSaved: this.refreshSavedNow,
     };
     return <Ctx.Provider value={value}>{this.props.children}</Ctx.Provider>;
   }

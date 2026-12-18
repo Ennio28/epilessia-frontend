@@ -1,4 +1,4 @@
-export type Page = "overview" | "data" | "train" | "test" | "results" | "history";
+export type Page = "overview" | "data" | "train" | "networks" | "test" | "results" | "history";
 
 export interface Route {
   page: Page;
@@ -10,6 +10,7 @@ export const PAGES: { page: Page; label: string; path: string }[] = [
   { page: "overview", label: "Overview", path: "" },
   { page: "data", label: "Dataset", path: "data" },
   { page: "train", label: "Train", path: "train" },
+  { page: "networks", label: "Networks", path: "networks" },
   { page: "test", label: "Test", path: "test" },
   { page: "results", label: "Results", path: "results" },
   { page: "history", label: "History", path: "history" },

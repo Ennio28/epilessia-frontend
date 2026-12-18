@@ -91,9 +91,43 @@ export interface Job {
   state: "queued" | "running" | "done" | "error" | "cancelled";
   progress: number;
   stage: string;
+  /** Secondi dall'avvio (null finche' e' in coda) e stima di quelli che mancano (null all'inizio). */
+  elapsed_s?: number | null;
+  remaining_s?: number | null;
   history: LossPoint[];
   result: EvalResult | null;
   error: string | null;
+}
+
+/** Riassunto di un'esecuzione allegato a una rete salvata. */
+export interface RunBrief {
+  id: number;
+  created_at: string;
+  duration_s: number | null;
+  classification: Classification;
+  preictal: ClassMetrics;
+  ictal: ClassMetrics;
+  events?: EventMetrics | null;
+  n_test?: number;
+}
+
+/** Una rete salvata con le sue caratteristiche (GET /api/saved). */
+export interface SavedNetwork {
+  dataset: string;
+  network: Network;
+  architecture: string;
+  parameters: number;
+  inputs: number;
+  base_features: number;
+  file_kb: number;
+  legacy: boolean;
+  meta: EvalResult["meta"] & {
+    enc1?: number; enc2?: number; split?: "seizures" | "time"; seq_len?: number;
+    decision?: { rule: "thresholds" | "argmax"; thresholds?: { preictal: number; ictal: number };
+      smooth_s?: { preictal: number; ictal: number } };
+  };
+  train_run: RunBrief | null;
+  test_run: RunBrief | null;
 }
 
 export interface TrainParams {
@@ -139,6 +173,10 @@ export const api = {
   },
   models: (dataset: string) =>
     request<Record<Network, EvalResult["meta"] | null>>(`/models?dataset=${encodeURIComponent(dataset)}`),
+  saved: (dataset?: string) =>
+    request<SavedNetwork[]>(`/saved${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ""}`),
+  deleteModel: (dataset: string, network: Network) =>
+    request<{ deleted: string }>(`/models/${encodeURIComponent(dataset)}/${network}`, { method: "DELETE" }),
   train: (p: TrainParams) => request<Job>("/train", post(p)),
   test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification }) =>
     request<EvalResult>("/test", post(p)),

@@ -238,3 +238,22 @@ code { font-size: 12px; background: color-mix(in srgb, var(--ink) 8%, transparen
 /* "Train all": un riquadro per rete, i grafici restano tutti visibili */
 .batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; margin-bottom: 16px; }
 @media (max-width: 520px) { .batch-grid { grid-template-columns: 1fr; } }
+
+/* pagina Networks: reti salvate */
+.net-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 16px; }
+@media (max-width: 520px) { .net-cards { grid-template-columns: 1fr; } }
+.net-card .arch { margin: 0 0 4px; }
+.net-card .arch code { font-size: 12.5px; white-space: normal; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0; }
+.chips li { font-size: 12px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--ink-2); }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 16px; margin: 0 0 12px; }
+.facts div { display: flex; flex-direction: column; }
+.facts dt { color: var(--ink-2); font-size: 12px; }
+.facts dd { margin: 0; font-weight: 550; font-variant-numeric: tabular-nums; }
+.grid-2.tight { gap: 10px; }
+.mini { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.mini h4 { margin: 0 0 4px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.mini p { margin: 0; font-size: 13px; }
+.mini p.subtle { margin-top: 4px; font-size: 12px; }
+.card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+b.best { color: var(--s1); }
