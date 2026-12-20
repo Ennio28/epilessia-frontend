@@ -109,3 +109,45 @@ export function deltaTone(delta: number | null | undefined, lowerIsBetter = fals
   if (Math.abs(delta) <= epsilon) return "same";
   return (delta < 0) === lowerIsBetter ? "better" : "worse";
 }
+
+/** Epoca e validation loss di un job in corso: "epoch 12/50 · val loss 0.139" (vuoto prima della prima epoca). */
+export function progressNote(j: { epoch?: number; epochs?: number; val_loss?: number | null }): string {
+  const parts: string[] = [];
+  if (j.epoch && j.epochs) parts.push(`epoch ${j.epoch}/${j.epochs}`);
+  if (j.val_loss !== null && j.val_loss !== undefined) parts.push(`val loss ${j.val_loss.toFixed(3)}`);
+  return parts.join(" · ");
+}
+
+/** Stato di un job in coda: la posizione, o niente se sta girando. */
+export function queueNote(j: { state: string; queue_position?: number }): string {
+  if (j.state !== "queued") return "";
+  return j.queue_position && j.queue_position > 1 ? `waiting in the queue (position ${j.queue_position})` : "waiting for the previous training to finish";
+}
+
+/** Come e' andato un training: epoca tenuta e early stopping, con un suggerimento se serve. Null senza dati. */
+export function trainingNote(t: { epochs_requested: number; epochs_run: number; best_epoch: number | null; early_stopped: boolean } | undefined): string | null {
+  if (!t || t.best_epoch === null) return null;
+  const kept = `Kept epoch ${t.best_epoch} (best on validation)`;
+  if (t.early_stopped) return `Stopped early after ${t.epochs_run} of ${t.epochs_requested} epochs. ${kept}.`;
+  if (t.best_epoch >= t.epochs_run && t.epochs_run > 1) return `${kept}: it was still improving at the end, so more epochs may help.`;
+  if (t.best_epoch <= t.epochs_run / 4 && t.epochs_run >= 8) {
+    return `${kept} of ${t.epochs_run}: the network overfits early, so fewer epochs or early stopping are enough.`;
+  }
+  return `${kept} of ${t.epochs_run}.`;
+}
+
+/** AUC di validazione contro quelli del test: un calo grande indica che la rete ha memorizzato le crisi di training. */
+export function validationNote(
+  v: { preictal_auc: number | null; ictal_auc: number | null } | undefined,
+  test: { preictal: { auc?: number | null }; ictal: { auc?: number | null } },
+): { text: string; drop: boolean } | null {
+  if (!v || (v.preictal_auc === null && v.ictal_auc === null)) return null;
+  const pair = (a: number | null | undefined, b: number | null | undefined) => `${auc(a)} → ${auc(b)}`;
+  const gap = (a: number | null, b: number | null | undefined) => (a !== null && b !== null && b !== undefined ? a - b : 0);
+  const drop = Math.max(gap(v.preictal_auc, test.preictal.auc), gap(v.ictal_auc, test.ictal.auc)) > 0.15;
+  return {
+    text: `AUC validation → test: pre-ictal ${pair(v.preictal_auc, test.preictal.auc)}, ictal ${pair(v.ictal_auc, test.ictal.auc)}.`
+      + (drop ? " A large drop means the network memorised the training seizures." : ""),
+    drop,
+  };
+}

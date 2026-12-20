@@ -8,6 +8,7 @@ import {
   type Job,
   type LossPoint,
   type Network,
+  type Optimizer,
   type RunSummary,
   type SavedNetwork,
   type Specification,
@@ -15,6 +16,7 @@ import {
 } from "./api";
 import { NETWORK_LABEL } from "./format";
 import { DEFAULT_FILTERS, sanitizeNetworksFilters, type NetworksFilters } from "./networks";
+import { sanitizeOptimizer } from "./optimizer";
 
 /** Descrizioni (solo testo): l'elenco delle reti disponibili viene dallo stato, non da qui. */
 export const NETWORK_BLURB: Record<Network, string> = {
@@ -60,13 +62,15 @@ interface Persisted {
   enc2: number;
   context: boolean;
   calibrate: boolean;
+  /** Impostazioni di ottimizzazione scelte a mano; `{}` = valori consigliati dal backend. */
+  optimizer: Optimizer;
   theme: Theme;
   networksFilters: NetworksFilters;
 }
 
 const STORED_DEFAULTS: Persisted = {
   dataset: "synthetic", balance: false, classification: "point", specification: "prediction",
-  epochs: 50, enc1: 25, enc2: 25, context: true, calibrate: true, theme: "auto",
+  epochs: 50, enc1: 25, enc2: 25, context: true, calibrate: true, optimizer: {}, theme: "auto",
   networksFilters: DEFAULT_FILTERS,
 };
 const STORED_KEYS = Object.keys(STORED_DEFAULTS) as (keyof Persisted)[];
@@ -81,6 +85,7 @@ function readStored(): Persisted {
   }
   // readStored non valida il JSON: i filtri hanno una forma precisa e si ripuliscono qui
   out.networksFilters = sanitizeNetworksFilters(out.networksFilters);
+  out.optimizer = sanitizeOptimizer(out.optimizer);
   return out as unknown as Persisted;
 }
 
@@ -97,6 +102,8 @@ interface ProviderState extends Persisted {
   batch: BatchItem[] | null;
   batchActive: boolean;
   features: string[]; // capacita' opzionali dichiarate da /api/health
+  /** Dataset su cui provare le reti del dataset corrente (null = lo stesso). Non persistito. */
+  testDataset: string | null;
   pinned: Record<string, PinnedVersion>; // "dataset/rete" -> versione da usare nei test
   retrain: RetrainInfo | null;
 }
@@ -120,9 +127,11 @@ export interface AppState {
   enc2: number; setEnc2: (v: number) => void;
   context: boolean; setContext: (v: boolean) => void;
   calibrate: boolean; setCalibrate: (v: boolean) => void;
+  optimizer: Optimizer; setOptimizer: (v: Optimizer) => void;
   theme: Theme; setTheme: (v: Theme) => void;
   networksFilters: NetworksFilters; setNetworksFilters: (v: NetworksFilters) => void;
   features: string[];
+  testDataset: string | null; setTestDataset: (id: string | null) => void;
   pinned: Record<string, PinnedVersion>;
   pinVersion: (n: SavedNetwork) => void;
   unpin: (dataset: string, network: Network, version?: string) => void;
@@ -179,7 +188,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
     ...readStored(),
     datasets: [], saved: {}, networks: [], history: [],
     shown: null, job: null, error: null, busy: null, batch: null, batchActive: false,
-    features: [], pinned: {}, retrain: null,
+    features: [], pinned: {}, retrain: null, testDataset: null,
   };
 
   // non e' stato di rendering: serve solo ai cicli asincroni
@@ -192,9 +201,28 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
     this.refreshDatasets();
     this.loadDataset(this.state.dataset);
     // un backend vecchio non ha le capacita' (o non risponde): si resta in modalita' semplice
-    api.health().then((h) => this.setState({ features: Array.isArray(h.features) ? h.features : [] }))
-      .catch(() => this.setState({ features: [] }));
+    api.health().then((h) => {
+      const features = Array.isArray(h.features) ? h.features : [];
+      this.setState({ features });
+      if (features.includes("job_list")) this.resumeJob();
+    }).catch(() => this.setState({ features: [] }));
   }
+
+  /**
+   * I training girano nel backend: dopo un ricaricamento della pagina se ne riprende l'avanzamento invece di
+   * lasciare i pulsanti liberi (e un secondo training in coda). Con piu' job si sceglie quello in corso.
+   */
+  private resumeJob = () =>
+    api.activeJobs().then((jobs) => {
+      const j = jobs.find((x) => x.state === "running") ?? jobs[jobs.length - 1];
+      if (!j || !j.network || !j.dataset || this.state.job) return;
+      const { network, dataset } = j;
+      return api.job(j.id).then((full) => {
+        if (this.state.job) return;
+        this.setState({ job: full });
+        this.poll(full.id, network, dataset);
+      });
+    }).catch(() => { /* nessun job da riprendere */ });
 
   componentDidUpdate(_props: unknown, prev: ProviderState) {
     const s = this.state;
@@ -227,7 +255,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
   }
 
   private loadDataset(ds: string) {
-    this.setState({ saved: {}, history: [] });
+    this.setState({ saved: {}, history: [], testDataset: null });
     this.refreshSaved(ds);
     this.refreshHistoryFor(ds);
   }
@@ -265,6 +293,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
   private setEnc2 = this.setter("enc2");
   private setContext = this.setter("context");
   private setCalibrate = this.setter("calibrate");
+  private setOptimizer = this.setter("optimizer");
   private setTheme = this.setter("theme");
   private setNetworksFilters = this.setter("networksFilters");
 
@@ -319,8 +348,14 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
 
   private selectDataset = (id: string) => this.setState({ dataset: id, shown: null });
   private setError = (error: string | null) => this.setState({ error });
+  private setTestDataset = (testDataset: string | null) => this.setState({ testDataset });
 
   // ------------------------------------------------------------ job
+  /** Impostazioni di ottimizzazione da inviare: un backend vecchio le ignorerebbe senza dirlo. */
+  private optimizerParams(): Optimizer {
+    return this.state.features.includes("train_defaults") ? this.state.optimizer : {};
+  }
+
   private get jobActive() {
     const { job } = this.state;
     return job?.state === "queued" || job?.state === "running";
@@ -371,7 +406,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       if (retrain.seq_len && retrain.seq_len > 1) extra.seq_len = retrain.seq_len;
     }
     try {
-      const j = await api.train({ dataset, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate, ...extra });
+      const j = await api.train({ dataset, network, balance, specification, classification, epochs, enc1, enc2, context, calibrate, ...this.optimizerParams(), ...extra });
       this.setState({ job: j, retrain: retrain && retrain.network === network ? null : retrain });
       this.poll(j.id, network, dataset);
     } catch (e) {
@@ -401,7 +436,7 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       this.setState({ error: "Number of features in the first encoder cannot be lower than in the second encoder" });
       return;
     }
-    const params = { dataset: ds, balance, specification, classification, epochs, enc1, enc2, context, calibrate };
+    const params = { dataset: ds, balance, specification, classification, epochs, enc1, enc2, context, calibrate, ...this.optimizerParams() };
     this.stopBatch = false;
     const nets = this.state.networks;
     this.setState({
@@ -457,12 +492,18 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
 
   // ------------------------------------------------------------ test, upload, storico
   private runTest = async (network: Network) => {
-    const { dataset: ds, balance, classification, features, pinned } = this.state;
+    const { dataset: ds, balance, classification, features, pinned, testDataset } = this.state;
     // la versione si manda solo se il backend la gestisce: uno vecchio la ignorerebbe e testerebbe la rete corrente
     const pin = features.includes("model_versions") ? pinned[pairId(ds, network)] : undefined;
+    // rete di `ds` provata su un altro dataset: un backend vecchio ignorerebbe model_dataset e testerebbe su `target`
+    // una rete che li' non c'e' (o diversa), quindi si manda solo se lo dichiara
+    const target = features.includes("cross_dataset_test") && testDataset && testDataset !== ds ? testDataset : null;
     let result: EvalResult;
     try {
-      result = await api.test({ dataset: ds, network, balance, classification, ...(pin ? { version: pin.version } : {}) });
+      result = await api.test({
+        dataset: target ?? ds, network, balance, classification,
+        ...(target ? { model_dataset: ds } : {}), ...(pin ? { version: pin.version } : {}),
+      });
     } catch (e) {
       if (pin && e instanceof ApiError && e.status === 404) {
         this.unpin(ds, network);
@@ -473,7 +514,9 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
     if (this.state.dataset !== ds) return; // il dataset e' cambiato mentre il test girava
     this.setState({
       shown: {
-        title: `${NETWORK_LABEL[network]} · tested on ${ds}${pin ? ` · version ${versionName(pin)}` : ""}`,
+        title: target
+          ? `${NETWORK_LABEL[network]} · trained on ${ds} · tested on ${target}${pin ? ` · version ${versionName(pin)}` : ""}`
+          : `${NETWORK_LABEL[network]} · tested on ${ds}${pin ? ` · version ${versionName(pin)}` : ""}`,
         result, history: null, runId: result.run_id,
       },
     });
@@ -553,9 +596,10 @@ export class AppProvider extends Component<{ children: ReactNode }, ProviderStat
       enc2: s.enc2, setEnc2: this.setEnc2,
       context: s.context, setContext: this.setContext,
       calibrate: s.calibrate, setCalibrate: this.setCalibrate,
+      optimizer: s.optimizer, setOptimizer: this.setOptimizer,
       theme: s.theme, setTheme: this.setTheme,
       networksFilters: s.networksFilters, setNetworksFilters: this.setNetworksFilters,
-      features: s.features, pinned: s.pinned, pinVersion: this.pinVersion, unpin: this.unpin,
+      features: s.features, testDataset: s.testDataset, setTestDataset: this.setTestDataset, pinned: s.pinned, pinVersion: this.pinVersion, unpin: this.unpin,
       retrain: s.retrain, retrainFrom: this.retrainFrom, dismissRetrain: this.dismissRetrain,
       job: s.job, running: this.running, busy: s.busy, error: s.error, setError: this.setError,
       shown: s.shown, batch: s.batch,

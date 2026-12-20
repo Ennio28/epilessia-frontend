@@ -56,6 +56,22 @@ export interface EvalResult {
   timeline: Timeline;
   run_id: number | null;
   meta: { trained_at: string; epochs: number; balance: boolean; specification: string; context?: unknown[]; calibrated?: boolean };
+  /** Avvisi per leggere il risultato (backend recenti): `code` e' stabile, `message` e' in italiano. */
+  warnings?: { code: string; message: string }[];
+  /** Solo training: come e' andato (epoca della rete tenuta, early stopping). */
+  training?: TrainingSummary;
+  /** Solo training: AUC sul blocco di validazione, da confrontare con quelli del test. */
+  validation?: { n: number; preictal_auc: number | null; ictal_auc: number | null };
+  /** Solo test di una rete su un dataset diverso da quello di training: usa l'intera registrazione. */
+  cross_dataset?: { model_dataset: string; test_dataset: string; scope: "full_recording" };
+}
+
+export interface TrainingSummary {
+  stage: string;
+  epochs_requested: number;
+  epochs_run: number;
+  best_epoch: number | null;
+  early_stopped: boolean;
 }
 
 export type LossPoint = { stage: string; epoch: number; train_loss: number; val_loss: number | null };
@@ -78,6 +94,8 @@ export interface RunSummary {
   ict_specificity: number | null;
   pre_auc: number | null;
   ict_auc: number | null;
+  /** Solo test su un altro dataset: dove la rete era stata addestrata (assente/null = lo stesso dataset). */
+  model_dataset?: string | null;
 }
 
 export interface RunDetail extends RunSummary {
@@ -91,6 +109,18 @@ export interface Job {
   state: "queued" | "running" | "done" | "error" | "cancelled";
   progress: number;
   stage: string;
+  /** Descrivono il job in elenco (backend recenti). */
+  network?: Network;
+  dataset?: string;
+  /** Epoca corrente e totale dello stage in corso, ultime loss, posizione in coda (1 = il prossimo). */
+  epoch?: number;
+  epochs?: number;
+  train_loss?: number | null;
+  val_loss?: number | null;
+  queue_position?: number;
+  /** Stage fermati prima del previsto e epoca della rete tenuta, per stage. */
+  early_stops?: { stage: string; epoch: number; best_epoch: number }[];
+  best?: Record<string, { epoch: number; val_loss: number }>;
   /** Secondi dall'avvio (null finche' e' in coda) e stima di quelli che mancano (null all'inizio). */
   elapsed_s?: number | null;
   remaining_s?: number | null;
@@ -154,7 +184,7 @@ export interface SavedNetwork {
   test_run: RunBrief | null;
 }
 
-export interface TrainParams {
+export interface TrainParams extends Optimizer {
   dataset: string;
   network: Network;
   balance: boolean;
@@ -168,6 +198,20 @@ export interface TrainParams {
   /** Override per un solo training (il backend li accetta gia'). */
   split?: "seizures" | "time";
   seq_len?: number;
+}
+
+/** Valori consigliati dal backend per una rete (il seed non ha un valore consigliato: e' casuale). */
+export type RecommendedOptimizer = Required<Omit<Optimizer, "seed">>;
+
+/** Impostazioni di ottimizzazione scelte dall'utente: quelle assenti le decide il backend (valori consigliati). */
+export interface Optimizer {
+  weight_decay?: number;
+  schedule?: "none" | "cosine";
+  /** Epoche senza miglioramenti in validazione dopo cui il training si ferma (0 = mai). */
+  patience?: number;
+  /** Rumore gaussiano sugli input di training, in deviazioni standard. */
+  noise?: number;
+  seed?: number;
 }
 
 /** GET /api/health: `features` elenca le capacita' opzionali ("model_versions", "layers"). */
@@ -235,9 +279,14 @@ export const api = {
   deleteModel: (dataset: string, network: Network) =>
     request<{ deleted: string }>(`/models/${encodeURIComponent(dataset)}/${network}`, { method: "DELETE" }),
   train: (p: TrainParams) => request<Job>("/train", post(p)),
-  test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification; version?: string }) =>
+  test: (p: { dataset: string; network: Network; balance: boolean; classification: Classification; version?: string;
+    /** Dataset di training della rete, se `dataset` e' un altro. */ model_dataset?: string }) =>
     request<EvalResult>("/test", post(p)),
   job: (id: string) => request<Job>(`/jobs/${id}`),
+  /** Job in coda o in corso (senza curva di loss): serve a riprendere l'avanzamento dopo un ricaricamento. */
+  activeJobs: () => request<Omit<Job, "history" | "result">[]>("/jobs?active=true"),
+  /** Impostazioni di ottimizzazione consigliate per ogni rete. */
+  trainDefaults: () => request<Record<Network, RecommendedOptimizer>>("/train/defaults"),
   cancel: (id: string) => request<Job>(`/jobs/${id}/cancel`, { method: "POST" }),
   runs: (dataset?: string) =>
     request<RunSummary[]>(`/runs?limit=100${dataset ? `&dataset=${encodeURIComponent(dataset)}` : ""}`),

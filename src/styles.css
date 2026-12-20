@@ -157,6 +157,12 @@ small.inline { display: inline; margin-left: 6px; }
 .insights li + li { margin-top: 4px; }
 .badge { font-size: 11px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 10px; color: var(--ink-2); margin-left: 6px; }
 .estimate { color: var(--muted); font-size: 12px; align-self: center; }
+.advanced { margin-top: 16px; border-top: 1px solid var(--grid); padding-top: 10px; }
+.advanced summary { cursor: pointer; font-weight: 650; }
+.advanced .settings-grid { margin-top: 10px; }
+.advanced .field span { display: flex; flex-direction: column; }
+.advanced-actions { margin: 12px 0 0; }
+.recommended { margin: 4px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 12.5px; }
 
 /* ---------- navigazione e layout a pagine ---------- */
 a { color: var(--ink); text-underline-offset: 3px; }

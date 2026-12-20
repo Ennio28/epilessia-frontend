@@ -1,6 +1,6 @@
 import { Component } from "react";
 import type { EvalResult, EventMetrics, LossPoint } from "../api";
-import { duration, insight, perHour } from "../format";
+import { duration, insight, perHour, trainingNote, validationNote } from "../format";
 import { LossChart, TimelineChart } from "./Charts";
 import { MetricPanel } from "./Metrics";
 
@@ -38,7 +38,14 @@ export class ResultView extends Component<{ result: EvalResult; history: LossPoi
     const { result, history } = this.props;
     const lastStage = history?.length ? history[history.length - 1].stage : null;
     const loss = lastStage ? history!.filter((h) => h.stage === lastStage) : [];
-    const notes = [insight("Pre-ictal", result.preictal), insight("Ictal", result.ictal)].filter(Boolean);
+    const validation = validationNote(result.validation, result);
+    // gli AUC vicini al caso li segnala gia' insight(); qui si aggiungono gli avvisi del backend
+    const notes = [
+      insight("Pre-ictal", result.preictal), insight("Ictal", result.ictal),
+      ...(result.warnings ?? []).map((w) => w.message),
+      validation?.drop ? validation.text : null,
+    ].filter(Boolean);
+    const trained = trainingNote(result.training);
 
     return (
       <>
@@ -51,6 +58,9 @@ export class ResultView extends Component<{ result: EvalResult; history: LossPoi
           {result.support.preictal.toLocaleString()} pre-ictal, {result.support.ictal.toLocaleString()} ictal.
           {result.alarms && ` Group mode raised ${result.alarms.preictal} pre-ictal and ${result.alarms.ictal} ictal alarms.`}
         </p>
+        {(trained || (validation && !validation.drop)) && (
+          <p className="subtle">{[trained, validation && !validation.drop ? validation.text : null].filter(Boolean).join(" ")}</p>
+        )}
         {notes.length > 0 && <ul className="insights" role="note">{notes.map((n) => <li key={n}>{n}</li>)}</ul>}
         {result.events && <EventSummary ev={result.events} />}
         <h3>Actual vs predicted over the test set</h3>

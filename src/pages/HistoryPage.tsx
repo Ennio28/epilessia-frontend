@@ -104,7 +104,8 @@ export default class HistoryPage extends AppComponent<object, HistoryState> {
                   {rows.map((r) => (
                     <tr key={r.id}>
                       <td>{when(r.created_at)}</td>
-                      <td><a href={routeHref("results", r.id)}>{r.action === "train" ? "Train" : "Test"} · {NETWORK_LABEL[r.network]}</a></td>
+                      <td><a href={routeHref("results", r.id)}>{r.action === "train" ? "Train" : "Test"} · {NETWORK_LABEL[r.network]}</a>
+                        {r.model_dataset && <span className="badge" title={`The network was trained on ${r.model_dataset}`}>trained on {r.model_dataset}</span>}</td>
                       {allDatasets && <td>{r.dataset}</td>}
                       <td>{r.classification}{r.balance ? " · balanced" : ""}</td>
                       <td className="num">{pct(r.pre_sensitivity)}</td><td className="num">{pct(r.pre_specificity)}</td><td className="num">{r.pre_auc?.toFixed(2) ?? "–"}</td>

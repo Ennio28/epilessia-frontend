@@ -11,7 +11,7 @@ export default class OverviewPage extends AppComponent {
     const { dataset, currentDataset: current, networks, saved, history, running, job } = this.app;
 
     const trained = networks.filter((n) => saved[n]).length;
-    const tested = networks.filter((n) => history.some((r) => r.action === "test" && r.network === n)).length;
+    const tested = networks.filter((n) => history.some((r) => r.action === "test" && r.network === n && !r.model_dataset)).length;
     const last = history[0];
 
     const steps: Step[] = [

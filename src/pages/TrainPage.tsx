@@ -1,7 +1,8 @@
 import type { Job, Network } from "../api";
 import { LossChart } from "../components/Charts";
+import { OptimizerSettings } from "../components/OptimizerSettings";
 import { Card, LinkButton, PageHead, Toggle } from "../components/ui";
-import { NETWORK_LABEL, duration, estimateSeconds } from "../format";
+import { NETWORK_LABEL, duration, estimateSeconds, progressNote, queueNote } from "../format";
 import { routeHref } from "../router";
 import { AppComponent, NETWORK_BLURB, when } from "../state";
 
@@ -10,6 +11,13 @@ import { AppComponent, NETWORK_BLURB, when } from "../state";
 const SECONDS_PER_EPOCH_100K: Record<Network, number> = {
   multilayer: 0.7, delays: 3.5, cnn: 0.3, lstm: 1.7, autoencoder: 1.7,
 };
+
+/** "Autoencoder 1 · epoch 12/50 · val loss 0.139 · 1m 02s elapsed · ~2m left" (o la posizione in coda). */
+function status(j: Job | null): string {
+  if (!j) return "starting";
+  if (j.state === "queued") return queueNote(j);
+  return [j.stage || "starting", progressNote(j)].filter(Boolean).join(" · ") + timing(j);
+}
 
 function timing(j: Job | null): string {
   if (!j || j.elapsed_s === null || j.elapsed_s === undefined) return "";
@@ -29,6 +37,19 @@ export default class TrainPage extends AppComponent {
       else if (fitVectors) out.set(n, { seconds: SECONDS_PER_EPOCH_100K[n] * epochs * fitVectors / 1e5, rough: true });
     }
     return out;
+  }
+
+  /** Early stopping: la rete si e' fermata prima del previsto (e quale epoca e' stata tenuta). */
+  private stopNote(j: Job | null) {
+    const stops = j?.early_stops ?? [];
+    if (!stops.length) return null;
+    const last = stops[stops.length - 1];
+    return (
+      <p className="subtle" role="status">
+        Early stopping{stops.length > 1 ? ` (${last.stage})` : ""}: no improvement on validation after epoch {last.best_epoch},
+        stopped at epoch {last.epoch}.
+      </p>
+    );
   }
 
   private get versions() {
@@ -116,7 +137,7 @@ export default class TrainPage extends AppComponent {
                 const j = item.job;
                 const active = item.status === "running";
                 const e = est.get(item.network);
-                const hint = active ? `${j?.stage || "starting"}${timing(j)}`
+                const hint = active ? status(j ?? null)
                   : item.status === "pending" ? `waiting${e ? ` · ${e.rough ? "≈" : "~"}${duration(e.seconds)}` : ""}`
                   : item.status === "done" ? `saved${j?.elapsed_s ? ` · took ${duration(j.elapsed_s)}` : ""}`
                   : item.status;
@@ -138,6 +159,7 @@ export default class TrainPage extends AppComponent {
                         <LossChart history={points} />
                       </div>
                     ))}
+                    {this.stopNote(j ?? null)}
                     {item.status === "done" && (
                       <p className="job-done"><a href={routeHref("results", j?.result?.run_id)}>View results →</a></p>
                     )}
@@ -150,7 +172,7 @@ export default class TrainPage extends AppComponent {
 
         {!batch && job && (
           <Card title={`${job.state === "done" ? "Trained" : "Training"} ${job.label}`}
-            hint={job.state === "running" ? `${job.stage || "starting"}${timing(job)}` : job.state === "error" ? (job.error ?? "error") : job.state}
+            hint={job.state === "running" || job.state === "queued" ? status(job) : job.state === "error" ? (job.error ?? "error") : job.state}
             actions={
               running ? <button className="secondary" onClick={app.cancelJob}>Cancel</button>
                 : <button className="ghost" onClick={app.dismissJob} aria-label="Dismiss">×</button>
@@ -160,6 +182,7 @@ export default class TrainPage extends AppComponent {
               <span>{Math.round(job.progress * 100)}%</span>
             </div>
             <LossChart history={stageHistory} />
+            {this.stopNote(job)}
             {job.state === "done" && (
               <p className="job-done">
                 Training complete. <a href={routeHref("results", job.result?.run_id)}>View results →</a>
@@ -208,6 +231,9 @@ export default class TrainPage extends AppComponent {
               </div>
             </div>
           </div>
+          {this.app.features.includes("train_defaults") && (
+            <OptimizerSettings optimizer={this.app.optimizer} onChange={this.app.setOptimizer} networks={networks} />
+          )}
           <p className="subtle note">
             Each training is evaluated on the test set in <b>{classification === "point" ? "Point" : "Group"}</b> mode
             (change it on the <a href={routeHref("test")}>Test page</a>).
